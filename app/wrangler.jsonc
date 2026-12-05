@@ -7,5 +7,12 @@
 	"assets": {
 		"directory": "./build",
 		"not_found_handling": "single-page-application"
-	}
+	},
+	// Workers Builds runs `wrangler preview` on non-main branches; each PR branch gets
+	// <branch>-tunejournal.cap-bf4.workers.dev. Keep URLs on so a dashboard toggle can't
+	// silently drop them.
+	"preview_urls": true,
+	// Required by `wrangler preview`, even when empty: Previews don't inherit production
+	// settings. Add Preview-safe vars/bindings here if the Worker ever gets any.
+	"previews": {}
 }
