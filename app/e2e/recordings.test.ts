@@ -131,6 +131,59 @@ test('uploads a recording and plays it, with speed and loop', async ({ page }, i
 	).toBeVisible();
 });
 
+test('scrubs along the player’s top edge, finer the higher the pointer', async ({ page }, info) => {
+	await addTune(page, info, { title: 'The Kesh' });
+	await openPiece(page, 'The Kesh');
+	await upload(page, 'kesh-take.wav', 60);
+	await clip(page, 'kesh-take').getByRole('button', { name: 'Play kesh-take' }).click();
+	const bar = player(page);
+	await expect(bar).toHaveAttribute('data-playing', 'true');
+	await bar.getByRole('button', { name: 'Pause' }).click();
+	await expect(bar).toHaveAttribute('data-playing', 'false');
+
+	// The seek bar is the panel's top edge, the full width of the screen.
+	const slider = bar.getByRole('slider', { name: 'Position' });
+	const hit = (await slider.boundingBox())!;
+	const panel = (await bar.boundingBox())!;
+	const width = page.viewportSize()!.width;
+	expect(hit.x).toBe(0);
+	expect(hit.width).toBe(width);
+	expect(hit.y).toBeLessThan(panel.y);
+	const line = panel.y;
+	const perPixel = 60 / width;
+
+	// Pressing jumps to the pointer.
+	const hint = page.getByTestId('scrub-hint');
+	await page.mouse.move(width / 2, line);
+	await page.mouse.down();
+	await expect.poll(() => time(page)).toBeCloseTo(30, 1);
+	await expect(hint).toContainText('slide up for finer');
+	// Up away from the bar is finer: an eighth of the movement, without jumping.
+	await page.mouse.move(width / 2, line - 200);
+	await expect(hint).toContainText('⅛× fine scrub');
+	await expect.poll(() => time(page)).toBeCloseTo(30, 1);
+	await page.mouse.move(width / 2 + 80, line - 200);
+	const fine = 30 + (80 * perPixel) / 8;
+	await expect.poll(() => time(page)).toBeCloseTo(fine, 1);
+	// Back down at full speed, carrying on from there.
+	await page.mouse.move(width / 2 + 80, line);
+	await page.mouse.move(width / 2 + 100, line);
+	await expect.poll(() => time(page)).toBeCloseTo(fine + 20 * perPixel, 1);
+	await page.mouse.up();
+	await expect(hint).toBeHidden();
+	await expect(bar.getByTestId('scrub-time')).toHaveText(/^0:3\d$/);
+	await expect(bar.getByTestId('scrub-end')).toHaveText('1:00');
+
+	// The keyboard: arrows by a second, Home and End to the bounds.
+	await slider.focus();
+	await page.keyboard.press('Home');
+	await expect.poll(() => time(page)).toBe(0);
+	await page.keyboard.press('ArrowRight');
+	await expect.poll(() => time(page)).toBeCloseTo(1, 1);
+	await page.keyboard.press('Shift+ArrowRight');
+	await expect.poll(() => time(page)).toBeCloseTo(6, 1);
+});
+
 test('trims a recording and keeps the trim', async ({ page }, info) => {
 	await addTune(page, info, { title: 'Trim Reel' });
 	await openPiece(page, 'Trim Reel');
