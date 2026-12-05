@@ -9,8 +9,12 @@
 // pickup, or nothing between `:|` and `|:`) goes with the part after it. Parts with the same
 // notes get the same letter, so the second time through is A and B again. It's a heuristic: a
 // tune with no boundaries, or only one distinct part, gets no part marks (its bars still count).
+//
+// Marks go where measures start as played (on their first note or rest), each time through. If
+// the played bar lines couldn't be matched to the written ones there are no marks at all: none is
+// better than wrong ones.
 
-import { clean, measureText, type ScoreMap } from './follow.ts';
+import { clean, measureOf, measureText, type ScoreMap } from './follow.ts';
 
 /** The start of one time through a part. */
 export interface PartMark {
@@ -33,7 +37,7 @@ export interface TuneMarks {
 
 export type PartsMap = Pick<
 	ScoreMap,
-	'abc' | 'bars' | 'bodyStart' | 'notes' | 'played' | 'barSeconds' | 'partFields'
+	'abc' | 'bars' | 'bodyStart' | 'played' | 'measured' | 'barSeconds' | 'partFields'
 >;
 
 /** A part as written: from `char` on, until the next one. */
@@ -69,11 +73,15 @@ export function boundaryMeasures(abc: string, bars: PartsMap['bars']): number[] 
 			firstEnding = k;
 			return;
 		}
-		// The 2nd ending lasts as long as the 1st did; a part starts after the last ending.
+		// A part starts after the last ending: at a section bar line closing it, if one comes
+		// within twice the 1st ending's length, else as many bars on as the 1st ending lasted.
 		if (n === 2 && firstEnding !== undefined) endingLength = Math.max(1, k - firstEnding);
+		for (let j = k + 1; j < texts.length && j <= k + 2 * endingLength; j++) {
+			if (endingNumber(texts[j]) !== undefined) return; // another ending: it decides
+			if (isBoundary(texts[j])) return; // closed explicitly (that bar line starts the part)
+		}
 		const closing = k + endingLength;
-		if (closing < texts.length && endingNumber(texts[closing]) === undefined)
-			starts.add(closing + 1);
+		if (closing < texts.length) starts.add(closing + 1);
 	});
 	return [...starts].sort((a, b) => a - b);
 }
@@ -133,25 +141,27 @@ function partLetter(i: number): string {
 }
 
 /**
- * Where each part starts every time it's played: at the first note of the tune, of each part, and
- * of each time through one again (a note going back in the text: a repeat, the next time through).
- * Marks at the same moment collapse into one.
+ * Where each part starts every time it's played: at the start of the first measure played of the
+ * tune, of each part, and of each time through one again (a measure no later in the text than the
+ * one before: a repeat, even of a single bar). Marks at the same moment collapse into one.
  */
 export function playedParts(map: PartsMap, written: readonly WrittenPart[]): PartMark[] {
+	// The measure each written part starts in.
+	const from = written.map((w) => measureOf(map.bars, w.char));
 	const marks: PartMark[] = [];
 	let lastPart = -2;
-	let lastChar = -1;
-	for (const note of map.notes) {
+	let lastMeasure = -1;
+	for (const played of map.played) {
 		let part = -1;
-		for (let i = 0; i < written.length && written[i].char <= note.startChar; i++) part = i;
-		if (part !== lastPart || note.startChar < lastChar) {
+		for (let i = 0; i < written.length && from[i] <= played.measure; i++) part = i;
+		if (part !== lastPart || played.measure <= lastMeasure) {
 			const prev = marks.at(-1);
-			if (part >= 0 && !(prev && Math.abs(prev.time - note.start) < 1e-3)) {
-				marks.push({ time: note.start, label: written[part].label });
+			if (part >= 0 && !(prev && Math.abs(prev.time - played.start) < 1e-3)) {
+				marks.push({ time: played.start, label: written[part].label });
 			}
 		}
 		lastPart = part;
-		lastChar = note.startChar;
+		lastMeasure = played.measure;
 	}
 	return marks;
 }
@@ -176,6 +186,8 @@ export function barStarts(map: PartsMap, parts: readonly PartMark[]): BarStart[]
 /** The part and bar marks of a mapped tune; none if it can't be mapped (never throws). */
 export function tuneMarks(map: PartsMap | undefined): TuneMarks | undefined {
 	if (!map) return undefined;
+	// Only estimated from the notes: the bars could be off, so mark none.
+	if (!map.measured) return undefined;
 	try {
 		const fromFields = map.partFields.map((f) => ({ char: f.char, label: f.label }));
 		const written = fromFields.length > 0 ? fromFields : heuristicParts(map);

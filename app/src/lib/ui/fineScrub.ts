@@ -76,22 +76,122 @@ export interface Snap {
 
 /**
  * Where a drag's `raw` time (accumulated from the pointer, never snapped itself, so snapping
- * doesn't fight the drag) lands: on a part start within `SNAP_PART_PX`, else at `SNAP_BAR_RATIO`
- * or finer on a bar start within `SNAP_BAR_PX`, else where it is.
+ * doesn't fight the drag) lands: on an end of the bar (`ends`: its start and end) within
+ * `SNAP_PART_PX` and no further than the nearest part start, so a mark just inside a trim can't
+ * make its end unreachable; else on a part
+ * start within `SNAP_PART_PX`, else at `SNAP_BAR_RATIO` or finer on a bar start within
+ * `SNAP_BAR_PX`, else where it is.
  */
 export function snapTime(
 	raw: number,
 	parts: readonly number[],
 	bars: readonly number[],
 	ratio: number,
-	secondsPerPixel: number
+	secondsPerPixel: number,
+	ends: readonly number[] = []
 ): Snap {
 	const perPx = secondsPerPixel * ratio;
+	const end = nearestWithin(ends, raw, SNAP_PART_PX * perPx);
 	const part = nearestWithin(parts, raw, SNAP_PART_PX * perPx);
+	const nearer = (a: number, b: number) => Math.abs(a - raw) <= Math.abs(b - raw);
+	if (end >= 0 && (part < 0 || nearer(ends[end], parts[part]))) {
+		// Still that part, if one starts right there.
+		const on = parts.findIndex((p) => Math.abs(p - ends[end]) < 1e-3);
+		return on >= 0 ? { time: ends[end], part: on } : { time: ends[end] };
+	}
 	if (part >= 0) return { time: parts[part], part };
 	if (ratio <= SNAP_BAR_RATIO) {
 		const bar = nearestWithin(bars, raw, SNAP_BAR_PX * perPx);
 		if (bar >= 0) return { time: bars[bar], bar };
 	}
 	return { time: raw };
+}
+
+/**
+ * Coalesces a drag's seeks: the latest target is sought at most once per animation frame, and no
+ * sooner than `interval` ms after the one before (a YouTube video seeks over the network), and
+ * `flush` seeks a pending target at once (the drag's release). Each target replaces the last, so
+ * a fast drag costs the media a handful of seeks, not one per pointer event.
+ */
+export class SeekQueue {
+	#seek: (time: number) => void;
+	#frame: (callback: () => void) => number;
+	#cancelFrame: (handle: number) => void;
+	#now: () => number;
+	#pending?: number;
+	#handle?: number;
+	#last = -Infinity;
+	interval: number;
+
+	constructor(
+		seek: (time: number) => void,
+		{
+			interval = 0,
+			frame = (cb: () => void) => requestAnimationFrame(cb),
+			cancelFrame = (h: number) => cancelAnimationFrame(h),
+			now = () => performance.now()
+		}: {
+			interval?: number;
+			frame?: (callback: () => void) => number;
+			cancelFrame?: (handle: number) => void;
+			now?: () => number;
+		} = {}
+	) {
+		this.#seek = seek;
+		this.interval = interval;
+		this.#frame = frame;
+		this.#cancelFrame = cancelFrame;
+		this.#now = now;
+	}
+
+	/** Whether a target is waiting to be sought. */
+	get pending(): boolean {
+		return this.#pending !== undefined;
+	}
+
+	/** Seeks `time` soon (replacing any target still waiting). */
+	request(time: number) {
+		this.#pending = time;
+		this.#handle ??= this.#frame(() => this.#tick());
+	}
+
+	#tick() {
+		this.#handle = undefined;
+		if (this.#pending === undefined) return;
+		if (this.#now() - this.#last < this.interval) {
+			this.#handle = this.#frame(() => this.#tick());
+			return;
+		}
+		this.#send();
+	}
+
+	#send() {
+		const time = this.#pending!;
+		this.#pending = undefined;
+		this.#last = this.#now();
+		this.#seek(time);
+	}
+
+	/** Seeks the waiting target now, if there is one. */
+	flush() {
+		this.#stop();
+		if (this.#pending !== undefined) this.#send();
+	}
+
+	/** Seeks `time` now: a jump (pressing on the bar), not a drag. */
+	now(time: number) {
+		this.#pending = time;
+		this.flush();
+	}
+
+	/** Forgets a waiting target without seeking it. */
+	cancel() {
+		this.#stop();
+		this.#pending = undefined;
+	}
+
+	#stop() {
+		if (this.#handle !== undefined) this.#cancelFrame(this.#handle);
+		this.#handle = undefined;
+	}
 }

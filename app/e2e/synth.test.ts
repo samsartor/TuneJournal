@@ -267,7 +267,7 @@ test('the seek bar marks a synthesized tune’s parts, and snaps to them', async
 	// Dragging on leaves it, from where the pointer is rather than from the snapped place.
 	await page.mouse.move(b.x + b.width / 2 + 24, line);
 	await expect(hint.getByTestId('scrub-snap')).toBeHidden();
-	expect(await time(page)).toBeGreaterThan(20);
+	await expect.poll(() => time(page)).toBeGreaterThan(20);
 	// Very fine, bars snap too (and show as ticks).
 	await page.mouse.move(b.x + b.width / 2 + 24, line - 200);
 	await expect(bar.getByTestId('scrub-bar-tick').first()).toBeAttached();

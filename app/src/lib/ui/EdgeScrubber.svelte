@@ -10,11 +10,25 @@
 	A synthesized tune can pass its part starts (`parts`, dots on the bar) and bar starts (`bars`,
 	faint ticks while scrubbing ¼× or finer). Dragging snaps to a part start within 8 px of pointer
 	travel and, ¼× or finer, to a bar start within 5 px (fineScrub.ts): the unsnapped position keeps
-	following the pointer, and only what's sought snaps.
+	following the pointer, and only what's sought snaps. The ends of the bar (a trim's start and
+	end) win over a mark just inside them, so they can always be reached.
+
+	One pointer drags at a time. The thumb and `onscrub` (for a clock elsewhere) follow the drag
+	at once, while the seeks it makes are coalesced (one a frame, or one per `seekInterval` ms) and
+	the last is sought on release. Becoming disabled (another clip loading) drops the drag.
 -->
 <script lang="ts">
+	import { onDestroy, untrack } from 'svelte';
 	import { formatTime } from '#lib/audio/bounds.ts';
-	import { SNAP_BAR_RATIO, scrubBy, scrubStep, snapTime, timeAtX, type Snap } from './fineScrub.ts';
+	import {
+		SNAP_BAR_RATIO,
+		SeekQueue,
+		scrubBy,
+		scrubStep,
+		snapTime,
+		timeAtX,
+		type Snap
+	} from './fineScrub.ts';
 	import type { BarStart, PartMark } from './parts.ts';
 
 	let {
@@ -25,6 +39,8 @@
 		label = 'Position',
 		parts = [],
 		bars = [],
+		seekInterval = 0,
+		onscrub,
 		onseek
 	}: {
 		time: number;
@@ -36,6 +52,10 @@
 		parts?: readonly PartMark[];
 		/** Where each full bar starts, for snapping (and ticks) when scrubbing finely. */
 		bars?: readonly BarStart[];
+		/** The least time (ms) between a drag's seeks: for media that seeks slowly (YouTube). */
+		seekInterval?: number;
+		/** The time being dragged to while dragging, then undefined (for a clock to follow at once). */
+		onscrub?: (time: number | undefined) => void;
 		onseek: (time: number) => void;
 	} = $props();
 
@@ -50,6 +70,21 @@
 	/** The drag's unsnapped place: it follows the pointer, and what's sought snaps from it. */
 	let raw = 0;
 	let snapped = $state<Snap>();
+	const seeks = new SeekQueue((t) => onseek(t));
+	$effect(() => {
+		seeks.interval = seekInterval;
+	});
+	$effect(() => {
+		onscrub?.(dragging ? dragTime : undefined);
+	});
+	// Another clip loading (or an error) ends a drag: its moves mustn't seek what comes next.
+	$effect(() => {
+		if (disabled) untrack(cancel);
+	});
+	onDestroy(() => {
+		seeks.cancel();
+		if (dragging) onscrub?.(undefined);
+	});
 
 	const max = $derived(Math.max(end, start + 0.1));
 	const shown = $derived(Math.min(Math.max(dragging ? dragTime : time, start), max));
@@ -88,21 +123,41 @@
 		};
 	});
 
-	function seekTo(t: number) {
-		dragTime = Math.min(Math.max(t, start), max);
-		onseek(dragTime);
+	/**
+	 * Seeks to where the raw drag position snaps at `ratio`, if that's somewhere new: the thumb at
+	 * once, the media at the next chance (`jump`: right away).
+	 */
+	function seekRaw(ratio: number, width: number, jump = false) {
+		const snap =
+			width > 0
+				? snapTime(raw, partTimes, barTimes, ratio, (max - start) / width, [start, max])
+				: { time: raw };
+		snapped = snap.part !== undefined || snap.bar !== undefined ? snap : undefined;
+		const t = Math.min(Math.max(snap.time, start), max);
+		if (!jump && t === dragTime) return;
+		dragTime = t;
+		if (jump) seeks.now(t);
+		else seeks.request(t);
 	}
 
-	/** Seeks to where the raw drag position snaps at `ratio`, if that's somewhere new. */
-	function seekRaw(ratio: number, width: number, always = false) {
-		const snap =
-			width > 0 ? snapTime(raw, partTimes, barTimes, ratio, (max - start) / width) : { time: raw };
-		snapped = snap.part !== undefined || snap.bar !== undefined ? snap : undefined;
-		if (always || snap.time !== dragTime) seekTo(snap.time);
+	/** Ends a drag; `commit` seeks where it got to if that's still waiting. */
+	function finish(commit: boolean) {
+		const id = pointerId;
+		pointerId = -1;
+		dragging = false;
+		snapped = undefined;
+		if (commit) seeks.flush();
+		else seeks.cancel();
+		if (id !== -1 && el?.hasPointerCapture(id)) el.releasePointerCapture(id);
+	}
+
+	function cancel() {
+		if (pointerId !== -1 || dragging) finish(false);
 	}
 
 	function down(e: PointerEvent) {
-		if (disabled || !el || e.button !== 0) return;
+		// One pointer at a time: a second finger doesn't take over (or jump) the drag.
+		if (disabled || !el || e.button !== 0 || pointerId !== -1) return;
 		e.preventDefault();
 		el.setPointerCapture(e.pointerId);
 		pointerId = e.pointerId;
@@ -118,6 +173,7 @@
 
 	function move(e: PointerEvent) {
 		if (!dragging || e.pointerId !== pointerId) return;
+		if (disabled) return cancel();
 		e.preventDefault();
 		const g = geometry();
 		step = scrubStep(g.line - e.clientY);
@@ -130,12 +186,10 @@
 		seekRaw(step.ratio, g.width);
 	}
 
+	/** Release (or a cancelled pointer, or lost capture): seek where the drag got to. */
 	function up(e: PointerEvent) {
 		if (e.pointerId !== pointerId) return;
-		dragging = false;
-		snapped = undefined;
-		pointerId = -1;
-		if (el?.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+		finish(!disabled);
 	}
 
 	function key(e: KeyboardEvent) {

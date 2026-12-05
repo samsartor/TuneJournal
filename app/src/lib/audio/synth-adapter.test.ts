@@ -138,6 +138,44 @@ describe('SynthAdapter', () => {
 		expect(rendered).toEqual([0.8, 0.8, 0.8]);
 		expect(audio.currentTime).toBeCloseTo(12.5);
 	});
+
+	it('renders again after loading when the options changed while the first rendering was made', async () => {
+		adapter.setRate(1);
+		const loading = adapter.load({ kind: 'synth', url: '' });
+		// Before the first rendering is in: nothing to swap yet, but it isn't forgotten.
+		adapter.rerender({ force: true });
+		await vi.advanceTimersByTimeAsync(5);
+		await loading;
+		await vi.advanceTimersByTimeAsync(5);
+		expect(rendered).toEqual([1, 1]);
+	});
+
+	it('tells of each rendering once it plays, and not of one that failed', async () => {
+		const swapped: string[] = [];
+		adapter.onSwap((blob) => swapped.push(blob.type));
+		await load(1);
+		expect(swapped).toEqual([`audio/wav;d=${TUNE}`]);
+		const failing = new SynthAdapter(
+			async (tempo) => {
+				rendered.push(tempo);
+				if (rendered.length > 1) throw new Error('no soundfont');
+				return new Blob([], { type: 'audio/wav;d=80' });
+			},
+			audio as unknown as HTMLAudioElement
+		);
+		const seen: string[] = [];
+		failing.onSwap((blob) => seen.push(blob.type));
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		rendered = [];
+		const loading = failing.load({ kind: 'synth', url: '' });
+		await vi.advanceTimersByTimeAsync(5);
+		await loading;
+		failing.rerender({ force: true });
+		await vi.advanceTimersByTimeAsync(5);
+		expect(rendered).toEqual([1, 1]);
+		expect(seen).toEqual(['audio/wav;d=80']);
+		failing.destroy();
+	});
 });
 
 describe('fitToSoundfont', () => {

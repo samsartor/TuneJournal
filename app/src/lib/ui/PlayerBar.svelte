@@ -21,6 +21,8 @@
 	let bar = $state<HTMLElement>();
 	let videoHost = $state<HTMLElement>();
 	let speedOpen = $state(false);
+	/** Where the seek bar is being dragged to: the clock follows it at once. */
+	let scrubbing = $state<number>();
 
 	const current = $derived(player.current);
 	const piece = $derived(current ? library.doc?.pieces[current.pieceId] : undefined);
@@ -84,15 +86,20 @@
 		data-kind={player.kind}
 		data-rendered-tempo={player.renderedTempo ?? ''}
 	>
-		<EdgeScrubber
-			time={player.time}
-			start={bounds.start}
-			{end}
-			disabled={player.loading || !!player.error}
-			parts={marks?.parts}
-			bars={marks?.bars}
-			onseek={(t) => player.seek(t)}
-		/>
+		<!-- A fresh seek bar for each clip: no drag carries over to the next one. -->
+		{#key `${current.pieceId}/${current.clipId}`}
+			<EdgeScrubber
+				time={player.time}
+				start={bounds.start}
+				{end}
+				disabled={player.loading || !!player.error}
+				parts={marks?.parts}
+				bars={marks?.bars}
+				seekInterval={player.kind === 'youtube' ? 250 : 0}
+				onscrub={(t) => (scrubbing = t)}
+				onseek={(t) => player.seek(t)}
+			/>
+		{/key}
 		<div class="row">
 			<div class="video" class:shown={player.kind === 'youtube'} bind:this={videoHost}></div>
 			<button
@@ -126,8 +133,8 @@
 							>
 						{/if}
 						<span class="times"
-							><span data-testid="scrub-time">{formatTime(player.time)}</span> /
-							<span data-testid="scrub-end">{formatTime(shownEnd)}</span></span
+							><span data-testid="scrub-time">{formatTime(scrubbing ?? player.time)}</span>
+							<span>/&nbsp;<span data-testid="scrub-end">{formatTime(shownEnd)}</span></span></span
 						>
 					</div>
 				{/if}
@@ -250,8 +257,13 @@
 		font-size: 0.8125rem;
 	}
 
+	/* Never clipped: once the piece's link has shrunk away, the end time wraps under the time. */
 	.times {
-		flex: none;
+		flex: 0 1 auto;
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		column-gap: 0.25em;
 		margin-left: auto;
 		color: var(--color-muted);
 		font-variant-numeric: tabular-nums;
@@ -276,9 +288,10 @@
 		white-space: nowrap;
 	}
 
+	/* Shrinks first (to nothing, if need be), before the clock does. */
 	.piece {
-		flex: 0 1 auto;
-		min-width: 3rem;
+		flex: 0 1000 auto;
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

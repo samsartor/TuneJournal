@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nearestWithin, scrubBy, scrubStep, snapTime, timeAtX } from './fineScrub.ts';
+import { SeekQueue, nearestWithin, scrubBy, scrubStep, snapTime, timeAtX } from './fineScrub.ts';
 
 describe('scrubStep', () => {
 	it('is full speed on and near the bar, and below it', () => {
@@ -73,9 +73,79 @@ describe('snapTime', () => {
 		expect(snapTime(10.1, parts, bars, 1 / 8, 0.1)).toEqual({ time: 10, part: 1 });
 	});
 
+	it('lands on an end of the bar rather than a mark just inside it', () => {
+		// A trim from 4.75 s with a part at 4.8 s: dragging fully left reaches the start.
+		expect(snapTime(4.75, [4.8, 10], [4.8], 1 / 8, 0.1, [4.75, 30])).toEqual({ time: 4.75 });
+		expect(snapTime(4.76, [4.8, 10], [4.8], 1, 0.1, [4.75, 30])).toEqual({ time: 4.75 });
+		// Nearer the part, the part.
+		expect(snapTime(4.79, [4.8, 10], [], 1, 0.1, [4.75, 30])).toEqual({ time: 4.8, part: 0 });
+		// And at the end.
+		expect(snapTime(29.99, [29.95], [], 1, 0.1, [4.75, 30])).toEqual({ time: 30 });
+		// A part right at the start is still that part.
+		expect(snapTime(0.3, [0, 10], [], 1, 0.1, [0, 30])).toEqual({ time: 0, part: 0 });
+	});
+
 	it('picks the nearest of several', () => {
 		expect(nearestWithin([1, 2, 3], 2.4, 1)).toBe(1);
 		expect(nearestWithin([1, 2, 3], 2.6, 1)).toBe(2);
 		expect(nearestWithin([], 2, 1)).toBe(-1);
+	});
+});
+
+describe('SeekQueue', () => {
+	function queue(interval = 0) {
+		const sought: number[] = [];
+		const frames: (() => void)[] = [];
+		let clock = 0;
+		const q = new SeekQueue((t) => sought.push(t), {
+			interval,
+			frame: (cb) => frames.push(cb),
+			cancelFrame: (h) => (frames[h - 1] = () => {}),
+			now: () => clock
+		});
+		const frame = (ms = 16) => {
+			clock += ms;
+			const due = frames.splice(0);
+			due.forEach((cb) => cb());
+		};
+		return { q, sought, frame };
+	}
+
+	it('seeks the latest target once a frame', () => {
+		const { q, sought, frame } = queue();
+		q.request(1);
+		q.request(2);
+		q.request(3);
+		expect(sought).toEqual([]);
+		frame();
+		expect(sought).toEqual([3]);
+		frame();
+		expect(sought).toEqual([3]);
+	});
+
+	it('waits out the interval between seeks, and seeks the last at once on release', () => {
+		const { q, sought, frame } = queue(250);
+		q.now(1); // pressing: at once
+		q.request(2);
+		frame(100);
+		frame(100);
+		expect(sought).toEqual([1]);
+		frame(100);
+		expect(sought).toEqual([1, 2]);
+		q.request(3);
+		q.request(4);
+		q.flush();
+		expect(sought).toEqual([1, 2, 4]);
+		frame(1000);
+		expect(sought).toEqual([1, 2, 4]);
+	});
+
+	it('forgets a waiting target when cancelled', () => {
+		const { q, sought, frame } = queue();
+		q.request(5);
+		q.cancel();
+		frame();
+		q.flush();
+		expect(sought).toEqual([]);
 	});
 });
