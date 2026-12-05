@@ -36,6 +36,8 @@
 	const bounds = $derived(player.bounds);
 	const end = $derived(Number.isFinite(bounds.end) ? bounds.end : bounds.start + 1);
 	const shownEnd = $derived(Math.max(end, bounds.start + 0.1));
+	// A synthesized tune's parts and bars, for the seek bar's dots and snapping.
+	const marks = $derived(player.kind === 'synth' ? player.marks : undefined);
 
 	$effect(() => {
 		player.setVideoHost(videoHost);
@@ -87,6 +89,8 @@
 			start={bounds.start}
 			{end}
 			disabled={player.loading || !!player.error}
+			parts={marks?.parts}
+			bars={marks?.bars}
 			onseek={(t) => player.seek(t)}
 		/>
 		<div class="row">

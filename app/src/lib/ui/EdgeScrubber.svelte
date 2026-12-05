@@ -4,11 +4,18 @@
 	Pressing jumps to the pointer; dragging then moves the playhead relatively, and the further the
 	pointer rises above the bar the finer it goes (½×, ¼×, ⅛×; fineScrub.ts). A visually hidden
 	range input carries the slider semantics and the keyboard: arrows 1 s (5 s with Shift), Page
-	Up/Down 10 s, Home/End. Times are whatever the player reports.
+	Up/Down 10 s, Home/End, and `[` / `]` to the previous / next part start. Times are whatever the
+	player reports.
+
+	A synthesized tune can pass its part starts (`parts`, dots on the bar) and bar starts (`bars`,
+	faint ticks while scrubbing ¼× or finer). Dragging snaps to a part start within 8 px of pointer
+	travel and, ¼× or finer, to a bar start within 5 px (fineScrub.ts): the unsnapped position keeps
+	following the pointer, and only what's sought snaps.
 -->
 <script lang="ts">
 	import { formatTime } from '#lib/audio/bounds.ts';
-	import { scrubBy, scrubStep, timeAtX } from './fineScrub.ts';
+	import { SNAP_BAR_RATIO, scrubBy, scrubStep, snapTime, timeAtX, type Snap } from './fineScrub.ts';
+	import type { BarStart, PartMark } from './parts.ts';
 
 	let {
 		time,
@@ -16,6 +23,8 @@
 		end,
 		disabled = false,
 		label = 'Position',
+		parts = [],
+		bars = [],
 		onseek
 	}: {
 		time: number;
@@ -23,6 +32,10 @@
 		end: number;
 		disabled?: boolean;
 		label?: string;
+		/** Where each time through a part starts (tune time), for dots and snapping. */
+		parts?: readonly PartMark[];
+		/** Where each full bar starts, for snapping (and ticks) when scrubbing finely. */
+		bars?: readonly BarStart[];
 		onseek: (time: number) => void;
 	} = $props();
 
@@ -34,10 +47,30 @@
 	let pointerY = $state(0);
 	let lastX = 0;
 	let pointerId = -1;
+	/** The drag's unsnapped place: it follows the pointer, and what's sought snaps from it. */
+	let raw = 0;
+	let snapped = $state<Snap>();
 
 	const max = $derived(Math.max(end, start + 0.1));
 	const shown = $derived(Math.min(Math.max(dragging ? dragTime : time, start), max));
 	const fraction = $derived((shown - start) / (max - start));
+	const at = (t: number) => ((t - start) / (max - start)) * 100;
+
+	// Only the marks within the bounds (a trimmed clip shows its own stretch).
+	const within = (t: number) => t >= start - 1e-3 && t <= max + 1e-3;
+	const partMarks = $derived(parts.filter((p) => within(p.time)));
+	const barMarks = $derived(bars.filter((b) => within(b.time)));
+	const partTimes = $derived(partMarks.map((p) => p.time));
+	const barTimes = $derived(barMarks.map((b) => b.time));
+	const fine = $derived(dragging && step.ratio <= SNAP_BAR_RATIO);
+
+	/** What a snapped drag is on: "Part B", "B · bar 3" or "Bar 3". */
+	const snapLabel = $derived.by(() => {
+		if (snapped?.part !== undefined) return `Part ${partMarks[snapped.part]?.label}`;
+		const bar = snapped?.bar !== undefined ? barMarks[snapped.bar] : undefined;
+		if (!bar) return undefined;
+		return bar.part ? `${bar.part} · bar ${bar.bar}` : `Bar ${bar.bar}`;
+	});
 
 	/** The bar's line (the panel's top edge) and width, in viewport px. */
 	function geometry() {
@@ -60,6 +93,14 @@
 		onseek(dragTime);
 	}
 
+	/** Seeks to where the raw drag position snaps at `ratio`, if that's somewhere new. */
+	function seekRaw(ratio: number, width: number, always = false) {
+		const snap =
+			width > 0 ? snapTime(raw, partTimes, barTimes, ratio, (max - start) / width) : { time: raw };
+		snapped = snap.part !== undefined || snap.bar !== undefined ? snap : undefined;
+		if (always || snap.time !== dragTime) seekTo(snap.time);
+	}
+
 	function down(e: PointerEvent) {
 		if (disabled || !el || e.button !== 0) return;
 		e.preventDefault();
@@ -71,7 +112,8 @@
 		step = scrubStep(0);
 		pointerY = e.clientY;
 		lastX = e.clientX;
-		seekTo(timeAtX(e.clientX - g.left, g.width, start, max));
+		raw = timeAtX(e.clientX - g.left, g.width, start, max);
+		seekRaw(step.ratio, g.width, true);
 	}
 
 	function move(e: PointerEvent) {
@@ -82,14 +124,16 @@
 		pointerY = e.clientY;
 		const dx = e.clientX - lastX;
 		lastX = e.clientX;
-		if (dx === 0 || !(g.width > 0)) return;
-		const next = scrubBy(dragTime, dx, step.ratio, (max - start) / g.width, start, max);
-		if (next !== dragTime) seekTo(next);
+		if (!(g.width > 0)) return;
+		raw = scrubBy(raw, dx, step.ratio, (max - start) / g.width, start, max);
+		// Also when only the ratio changed: a bar may snap, or stop snapping.
+		seekRaw(step.ratio, g.width);
 	}
 
 	function up(e: PointerEvent) {
 		if (e.pointerId !== pointerId) return;
 		dragging = false;
+		snapped = undefined;
 		pointerId = -1;
 		if (el?.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
 	}
@@ -108,7 +152,14 @@
 		if (e.key in delta) t = time + delta[e.key];
 		else if (e.key === 'Home') t = start;
 		else if (e.key === 'End') t = max;
-		else return;
+		else if (e.key === '[' && partTimes.length > 0) {
+			// Back to the start of the part playing, or the one before within its first second.
+			t = partTimes.findLast((p) => p < time - 1) ?? start;
+		} else if (e.key === ']' && partTimes.length > 0) {
+			const next = partTimes.find((p) => p > time + 0.05);
+			if (next === undefined) return;
+			t = next;
+		} else return;
 		e.preventDefault();
 		onseek(Math.min(Math.max(t, start), max));
 	}
@@ -131,11 +182,33 @@
 		<div class="fill" style:width="{fraction * 100}%"></div>
 		<div class="thumb" style:left="{fraction * 100}%"></div>
 	</div>
+	{#if partMarks.length > 0 || fine}
+		<div class="marks" aria-hidden="true">
+			{#if fine}
+				{#each barMarks as bar (bar.time)}
+					<span class="tick" style:left="{at(bar.time)}%" data-testid="scrub-bar-tick"></span>
+				{/each}
+			{/if}
+			{#each partMarks as part (part.time)}
+				<span
+					class="dot"
+					class:first={at(part.time) < 1}
+					class:snapped={snapped?.part !== undefined && partMarks[snapped.part] === part}
+					style:left="{at(part.time)}%"
+					data-testid="scrub-part"
+					data-label={part.label}
+					data-time={part.time.toFixed(2)}
+					>{#if dragging}<span class="dot-label">{part.label}</span>{/if}</span
+				>
+			{/each}
+		</div>
+	{/if}
 	<input
 		bind:this={input}
 		type="range"
 		aria-label={label}
 		aria-valuetext="{formatTime(shown)} of {formatTime(max)}"
+		aria-keyshortcuts={partMarks.length > 0 ? '[ ]' : undefined}
 		min={start}
 		{max}
 		step="0.1"
@@ -153,6 +226,7 @@
 		aria-hidden="true"
 		data-testid="scrub-hint"
 	>
+		{#if snapLabel}<span class="hint-snap" data-testid="scrub-snap">{snapLabel}</span>{/if}
 		<span class="hint-time">{formatTime(shown, 1)}</span>
 		<span class="hint-rate"
 			>{#if step.label}{step.label} fine scrub{:else}↑ slide up for finer{/if}</span
@@ -237,6 +311,78 @@
 		outline-offset: 3px;
 	}
 
+	/* Part starts and (scrubbing finely) bar starts, on the edge's line, drawn over the track. */
+	.marks {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 14px;
+		height: 0;
+		pointer-events: none;
+	}
+
+	.dot {
+		position: absolute;
+		top: 0;
+		width: 5px;
+		height: 5px;
+		border-radius: 50%;
+		background: var(--color-text);
+		box-shadow: 0 0 0 1px var(--color-surface);
+		opacity: 0.45;
+		transform: translate(-50%, -50%);
+		transition:
+			width 0.12s,
+			height 0.12s,
+			opacity 0.12s;
+	}
+
+	.dragging .dot,
+	.edge:has(input:focus-visible) .dot {
+		width: 7px;
+		height: 7px;
+		opacity: 0.8;
+	}
+
+	.dot.snapped {
+		background: var(--color-accent);
+		opacity: 1;
+	}
+
+	@media (hover: hover) {
+		.edge:not(.disabled):hover .dot {
+			width: 7px;
+			height: 7px;
+			opacity: 0.8;
+		}
+	}
+
+	.dot-label {
+		position: absolute;
+		left: 50%;
+		bottom: 8px;
+		transform: translateX(-50%);
+		font-size: 0.625rem;
+		font-weight: 600;
+		line-height: 1;
+		color: var(--color-text);
+	}
+
+	/* A label at the very start would be cut in half by the screen's edge. */
+	.first .dot-label {
+		transform: translateX(1px);
+	}
+
+	.tick {
+		position: absolute;
+		top: 0;
+		width: 1px;
+		height: 10px;
+		background: var(--color-text);
+		opacity: 0.3;
+		transform: translate(-50%, -50%);
+	}
+
 	/* Holds the slider semantics and the keyboard; drawn by the track instead. */
 	input {
 		position: absolute;
@@ -262,6 +408,11 @@
 		pointer-events: none;
 		white-space: nowrap;
 		line-height: 1.25;
+	}
+
+	.hint-snap {
+		font-size: 0.75rem;
+		font-weight: 600;
 	}
 
 	.hint-time {

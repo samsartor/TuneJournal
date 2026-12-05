@@ -41,3 +41,57 @@ export function scrubBy(
 ): number {
 	return Math.min(Math.max(time + dx * ratio * secondsPerPixel, start), end);
 }
+
+/** Snapping while dragging: how close (px of pointer travel, at the current ratio) pulls in. */
+export const SNAP_PART_PX = 8;
+export const SNAP_BAR_PX = 5;
+/** Bars snap (and show) only this fine or finer; parts at any ratio. */
+export const SNAP_BAR_RATIO = 1 / 4;
+
+/**
+ * The index of the time in `times` nearest `time`, if it's within `threshold` seconds (else -1).
+ * The threshold is pixels of pointer travel × seconds per pixel at full speed × the ratio, so a
+ * mark pulls in the same distance under the finger at any ratio.
+ */
+export function nearestWithin(times: readonly number[], time: number, threshold: number): number {
+	let best = -1;
+	let bestDistance = threshold;
+	times.forEach((t, i) => {
+		const d = Math.abs(t - time);
+		if (d <= bestDistance) {
+			best = i;
+			bestDistance = d;
+		}
+	});
+	return best;
+}
+
+export interface Snap {
+	time: number;
+	/** The index of the part start snapped to, if any. */
+	part?: number;
+	/** The index of the bar start snapped to, if any (only when no part is near). */
+	bar?: number;
+}
+
+/**
+ * Where a drag's `raw` time (accumulated from the pointer, never snapped itself, so snapping
+ * doesn't fight the drag) lands: on a part start within `SNAP_PART_PX`, else at `SNAP_BAR_RATIO`
+ * or finer on a bar start within `SNAP_BAR_PX`, else where it is.
+ */
+export function snapTime(
+	raw: number,
+	parts: readonly number[],
+	bars: readonly number[],
+	ratio: number,
+	secondsPerPixel: number
+): Snap {
+	const perPx = secondsPerPixel * ratio;
+	const part = nearestWithin(parts, raw, SNAP_PART_PX * perPx);
+	if (part >= 0) return { time: parts[part], part };
+	if (ratio <= SNAP_BAR_RATIO) {
+		const bar = nearestWithin(bars, raw, SNAP_BAR_PX * perPx);
+		if (bar >= 0) return { time: bars[bar], bar };
+	}
+	return { time: raw };
+}

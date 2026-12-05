@@ -3,16 +3,19 @@
 // default for the next session; loop stays on until turned off.
 
 import type { Playback } from '#lib/domain/providers.ts';
-import { synthTarget } from '#lib/domain/synth.ts';
+import { buildTuneAbc, secondsPerWhole, synthTarget } from '#lib/domain/synth.ts';
 import type { Clip, ClipId, Piece, PieceId, Source } from '#lib/domain/types.ts';
 import { audioFiles } from '#lib/store/audio.svelte.ts';
 import { library } from '#lib/store/library.svelte.ts';
 import { synth } from '#lib/store/synth.svelte.ts';
+import { scoreMap } from '#lib/ui/follow.ts';
+import { tuneMarks, type TuneMarks } from '#lib/ui/parts.ts';
 import type { PlayableClip, PlayerAdapter } from './adapter.ts';
 import { clampRate, clipBounds, type Trim } from './bounds.ts';
 import { HtmlAudioAdapter } from './html-audio.ts';
 import { LinkOutAdapter } from './link-out.ts';
 import { SynthAdapter } from './synth-adapter.ts';
+import { abcjsLibrary } from './synth.ts';
 import { YouTubeAdapter } from './youtube.ts';
 
 const RATE_KEY = 'tunejournal.player.rate';
@@ -54,6 +57,8 @@ class PlayerStore {
 	trim = $state<Trim>({});
 	previewing = $state(false);
 	readonly bounds = $derived(clipBounds(this.trim, this.duration));
+	/** A synthesized tune's part and bar starts (tune time), for the seek bar; none if unknown. */
+	marks = $state.raw<TuneMarks>();
 
 	#adapter?: PlayerAdapter;
 	#off?: () => void;
@@ -63,6 +68,8 @@ class PlayerStore {
 	#link = new LinkOutAdapter();
 	/** The setting and options a loaded synth clip was last rendered with. */
 	#synthRendered?: string;
+	/** The signature `marks` are for, so they're only worked out again when it changes. */
+	#marksFor?: string;
 
 	/** The bar's element for the YouTube iframe. */
 	setVideoHost(el: HTMLElement | undefined) {
@@ -116,6 +123,7 @@ class PlayerStore {
 		this.time = clip.start ?? 0;
 		this.duration = source.durationSec;
 		this.renderedTempo = undefined;
+		this.#clearMarks();
 		try {
 			const playable = await this.#resolve(kind, clip, source);
 			if (token !== this.#loadToken) return;
@@ -162,6 +170,7 @@ class PlayerStore {
 			// while it's loaded: render with whatever they are now.
 			const { pieceId, clipId } = this.current!;
 			this.#synthRendered = this.#synthSignature(pieceId, clipId);
+			void this.#mapTune(pieceId, clipId);
 			return new SynthAdapter((tempo, transpose) => {
 				const now = this.#lookup(pieceId, clipId);
 				const latest = (now && synthTarget(now.piece, now.source)) ?? target;
@@ -227,6 +236,35 @@ class PlayerStore {
 		return JSON.stringify([target.settingId, synth.optionsFor(now.piece, now.clip)]);
 	}
 
+	#clearMarks() {
+		this.marks = undefined;
+		this.#marksFor = undefined;
+	}
+
+	/**
+	 * Works out a synth clip's part and bar marks from the ABC it renders (as its notation follows
+	 * a preview). Best effort: without them the seek bar just has no marks.
+	 */
+	async #mapTune(pieceId: PieceId, clipId: ClipId) {
+		const signature = this.#synthSignature(pieceId, clipId);
+		if (!signature || signature === this.#marksFor) return;
+		this.#marksFor = signature;
+		this.marks = undefined;
+		try {
+			const now = this.#lookup(pieceId, clipId);
+			const target = now && synthTarget(now.piece, now.source);
+			if (!now || !target) return;
+			const options = synth.optionsFor(now.piece, now.clip);
+			const [setting, abcjs] = await Promise.all([synth.setting(target), abcjsLibrary()]);
+			if (this.#marksFor !== signature || !this.isCurrent(pieceId, clipId)) return;
+			const tune = buildTuneAbc(setting, options.timesThrough);
+			this.marks = tuneMarks(scoreMap(abcjs, tune.abc, secondsPerWhole(tune.tempo)));
+		} catch (e) {
+			if (this.#marksFor === signature) this.#marksFor = undefined;
+			console.warn('Couldn’t map the tune’s parts', e);
+		}
+	}
+
 	/**
 	 * Keeps the bounds in step with the clip after an edit (unless a preview overrides them), and
 	 * re-renders a synthesized one, in place, when its setting or playback options changed (called
@@ -242,6 +280,7 @@ class PlayerStore {
 			if (signature && signature !== this.#synthRendered) {
 				this.#synthRendered = signature;
 				this.#adapter.rerender({ force: true });
+				void this.#mapTune(this.current.pieceId, this.current.clipId);
 			}
 		}
 		if (this.previewing) return;
@@ -313,6 +352,7 @@ class PlayerStore {
 		this.time = 0;
 		this.duration = undefined;
 		this.renderedTempo = undefined;
+		this.#clearMarks();
 	}
 }
 

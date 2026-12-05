@@ -239,6 +239,54 @@ test('a thesession setting plays synthesized, with speed, loop and trim', async 
 	expect(stopped).toBeLessThan(23.1);
 });
 
+test('the seek bar marks a synthesized tune’s parts, and snaps to them', async ({ page }, info) => {
+	test.setTimeout(60_000);
+	await addCooleysSetting(page, info);
+	await clip(page, 'thesession.org').getByRole('button', { name: 'Play thesession.org' }).click();
+	const bar = player(page);
+	await expect(bar).toHaveAttribute('data-playing', 'true', { timeout: 20_000 });
+	await bar.getByRole('button', { name: 'Pause' }).click();
+
+	// Twice through, each part repeated: A A B B, twice, a part every 9.6 s.
+	const dots = bar.getByTestId('scrub-part');
+	await expect(dots).toHaveCount(8);
+	const labels = await dots.evaluateAll((els) => els.map((el) => el.getAttribute('data-label')));
+	expect(labels.join('')).toBe('AABBAABB');
+	await expect(dots.nth(2)).toHaveAttribute('data-time', '19.20');
+	await shot(page, info, 'parts-rest');
+
+	// Pressing a few pixels from the first B snaps to it, and the hint says so.
+	const b = (await dots.nth(2).boundingBox())!;
+	const line = b.y + b.height / 2;
+	const hint = page.getByTestId('scrub-hint');
+	await page.mouse.move(b.x + b.width / 2 + 4, line);
+	await page.mouse.down();
+	await expect.poll(() => time(page)).toBeCloseTo(19.2, 1);
+	await expect(hint.getByTestId('scrub-snap')).toHaveText('Part B');
+	await shot(page, info, 'parts-snapped');
+	// Dragging on leaves it, from where the pointer is rather than from the snapped place.
+	await page.mouse.move(b.x + b.width / 2 + 24, line);
+	await expect(hint.getByTestId('scrub-snap')).toBeHidden();
+	expect(await time(page)).toBeGreaterThan(20);
+	// Very fine, bars snap too (and show as ticks).
+	await page.mouse.move(b.x + b.width / 2 + 24, line - 200);
+	await expect(bar.getByTestId('scrub-bar-tick').first()).toBeAttached();
+	await shot(page, info, 'parts-fine');
+	await page.mouse.up();
+	await expect(hint).toBeHidden();
+
+	// `]` and `[` go from part to part.
+	const slider = bar.getByRole('slider', { name: 'Position' });
+	await slider.focus();
+	await page.keyboard.press('Home');
+	await page.keyboard.press(']');
+	await expect.poll(() => time(page)).toBeCloseTo(9.6, 1);
+	await page.keyboard.press(']');
+	await expect.poll(() => time(page)).toBeCloseTo(19.2, 1);
+	await page.keyboard.press('[');
+	await expect.poll(() => time(page)).toBeCloseTo(9.6, 1);
+});
+
 /** Goes to Settings in the app (the player keeps what it has loaded), at the Synth section. */
 async function synthSettings(page: Page, info: TestInfo) {
 	await backToList(page, info);

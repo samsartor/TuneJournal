@@ -48,6 +48,18 @@ export interface ScoreMap {
 	windows: BarWindow[];
 	/** The measure each note is in. */
 	noteMeasures: number[];
+	/** The measures in the order they're played (see `playedBars`). */
+	played: PlayedBar[];
+	/** A full bar's length, tune seconds at 100%. */
+	barSeconds: number;
+	/** The tune body's part fields (`P:A`, `[P:B]`): where each is and its label. */
+	partFields: PartField[];
+}
+
+/** A `P:` field in the tune body. */
+export interface PartField {
+	char: number;
+	label: string;
 }
 
 /** Which measure a character is in: the number of bar lines that end at or before it. */
@@ -162,14 +174,18 @@ export function closingBar(text: string): string {
 	return t === '' ? '|' : t;
 }
 
-/** A measure's notes: the text between its bar lines, minus line breaks, fields and comments. */
-function measureText(map: Pick<ScoreMap, 'abc' | 'bars' | 'bodyStart'>, measure: number): string {
+/** A measure's text: everything between its bar lines (see `clean`). */
+export function measureText(
+	map: Pick<ScoreMap, 'abc' | 'bars' | 'bodyStart'>,
+	measure: number
+): string {
 	const from = measure > 0 ? map.bars[measure - 1].endChar : map.bodyStart;
 	const to = measure < map.bars.length ? map.bars[measure].startChar : map.abc.length;
 	return map.abc.slice(from, to);
 }
 
-function clean(text: string): string {
+/** ABC text minus line breaks, field lines and comments. */
+export function clean(text: string): string {
 	return text
 		.replace(/%[^\n]*/g, '')
 		.replace(/(^|\n)\s*[A-Za-z]:[^\n]*/g, '$1')
@@ -262,10 +278,18 @@ export function scoreMap(abcjs: Abcjs, abc: string, wholeNote: number): ScoreMap
 	const [tune] = abcjs.parseOnly(abc) as TuneObject[];
 	if (!tune || tune.lines.length === 0) return undefined;
 	const bars: BarMark[] = [];
+	const partFields: PartField[] = [];
 	for (const line of tune.lines) {
 		const voice = line.staff?.[0]?.voices?.[0] ?? [];
-		for (const el of voice as { el_type: string; startChar: number; endChar: number }[]) {
+		for (const el of voice as {
+			el_type: string;
+			startChar: number;
+			endChar: number;
+			title?: string;
+		}[]) {
 			if (el.el_type === 'bar') bars.push({ startChar: el.startChar, endChar: el.endChar });
+			else if (el.el_type === 'part' && el.title?.trim())
+				partFields.push({ char: el.startChar, label: el.title.trim() });
 		}
 	}
 	const sequence = tune.setUpAudio({ chordsOff: true }) as unknown as {
@@ -289,6 +313,9 @@ export function scoreMap(abcjs: Abcjs, abc: string, wholeNote: number): ScoreMap
 		notes,
 		bars,
 		windows: barWindows(played, barSeconds),
-		noteMeasures: notes.map((n) => measureOf(bars, n.startChar))
+		noteMeasures: notes.map((n) => measureOf(bars, n.startChar)),
+		played,
+		barSeconds,
+		partFields
 	};
 }
