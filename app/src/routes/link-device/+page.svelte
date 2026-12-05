@@ -6,7 +6,9 @@
 	import type { AutomergeUrl } from '@automerge/automerge-repo/slim';
 	import { library } from '#lib/store/library.svelte.ts';
 	import { libraryDeepLink, parseLibraryLink } from '#lib/store/link.ts';
-	import { FindLibraryError, findLibrary } from '#lib/store/repo.ts';
+	import { preview } from '#lib/build.ts';
+	import { joinLibrary, sandboxSource } from '#lib/store/preview.ts';
+	import { FindLibraryError } from '#lib/store/repo.ts';
 	import QrCode from '#lib/ui/QrCode.svelte';
 	import QrScanner, { canScanQr } from '#lib/ui/QrScanner.svelte';
 	import SyncIndicator from '#lib/ui/SyncIndicator.svelte';
@@ -37,6 +39,9 @@
 			: undefined
 	);
 	const alreadyHere = $derived(!!pending && pending === library.url);
+	// In a preview: the library the one shown is a sandbox copy of, if it is one.
+	const copiedFrom = $derived(sandboxSource(library.url));
+	const alreadyCopied = $derived(!!pending && pending === copiedFrom);
 
 	// A scanned QR code opens this page with the library in the hash.
 	$effect(() => {
@@ -98,11 +103,14 @@
 		phase = 'waiting';
 		joinError = undefined;
 		try {
-			const handle = await findLibrary(pending, { signal: ctrl.signal });
+			// In a preview, this is a sandbox copy of the library, never the library itself.
+			const handle = await joinLibrary(pending, { signal: ctrl.signal });
 			if (ctrl.signal.aborted) return;
 			const result = await library.switchTo(handle, { mergeLocal: mergeLocal && pieceCount > 0 });
 			const count = library.index?.live.length ?? 0;
-			let message = `Linked. This device now shows a library with ${count} ${count === 1 ? 'piece' : 'pieces'}.`;
+			let message = preview
+				? `Copied. This preview now shows a sandbox copy with ${count} ${count === 1 ? 'piece' : 'pieces'}.`
+				: `Linked. This device now shows a library with ${count} ${count === 1 ? 'piece' : 'pieces'}.`;
 			if (result?.mode === 'copied' && result.pieces > 0) {
 				message = `Linked, and added ${result.pieces} ${result.pieces === 1 ? 'piece' : 'pieces'} from this device.`;
 			}
@@ -174,6 +182,14 @@
 					<div class="buttons">
 						<button type="button" class="btn-quiet" onclick={cancel}>OK</button>
 					</div>
+				{:else if alreadyCopied}
+					<p>
+						This preview already shows a copy of that library. To start over from it as it is now,
+						use Re-copy at the top of the page.
+					</p>
+					<div class="buttons">
+						<button type="button" class="btn-quiet" onclick={cancel}>OK</button>
+					</div>
 				{:else if phase === 'waiting'}
 					<p class="waiting" role="status">
 						<span class="spinner" aria-hidden="true"></span>
@@ -183,7 +199,11 @@
 						<button type="button" class="btn-quiet" onclick={cancel}>Cancel</button>
 					</div>
 				{:else}
-					<p>Show this library on this device?</p>
+					{#if preview}
+						<p>Copy this library into this preview?</p>
+					{:else}
+						<p>Show this library on this device?</p>
+					{/if}
 					<code class="address" data-testid="pending-url">{pending}</code>
 					{#if pieceCount > 0}
 						<p class="warning">
@@ -201,7 +221,11 @@
 					{/if}
 					<div class="buttons">
 						<button type="button" onclick={join} disabled={library.status === 'loading'}
-							>{phase === 'error' ? 'Try again' : 'Link this device'}</button
+							>{phase === 'error'
+								? 'Try again'
+								: preview
+									? 'Copy into this preview'
+									: 'Link this device'}</button
 						>
 						<button type="button" class="btn-quiet" onclick={cancel}>Cancel</button>
 					</div>
@@ -255,6 +279,13 @@
 		Your library syncs between devices through the sync server. Link a phone and a computer to see
 		the same tunes on both.
 	</p>
+	{#if preview}
+		<p class="preview-note" data-testid="preview-note">
+			This is a preview of a work-in-progress version. Joining a library here copies it into the
+			preview and keeps pulling in its new changes, but changes stay here: nothing is ever sent back
+			to the library you copied.
+		</p>
+	{/if}
 
 	{#if fromLink}
 		{@render joinSection()}
@@ -389,6 +420,11 @@
 
 	.address {
 		display: block;
+	}
+
+	.preview-note {
+		padding-left: var(--space-2);
+		border-left: 3px solid var(--color-accent);
 	}
 
 	.warning {

@@ -314,7 +314,7 @@
 		display: grid;
 		grid-template-rows: auto 1fr auto;
 		grid-template-columns: minmax(0, 1fr);
-		min-height: 100dvh;
+		min-height: calc(100dvh - var(--banner-h));
 		max-width: 40rem;
 		margin: 0 auto;
 	}

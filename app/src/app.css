@@ -20,6 +20,8 @@
 	--touch: 44px;
 	/* Height of the mini-player bar when it's showing; set by PlayerBar. */
 	--player-h: 0px;
+	/* Height of the strip atop a preview build; set by PreviewBanner. */
+	--banner-h: 0px;
 	/* Provider accents (§6.7). */
 	--provider-upload: #5b6b8c;
 	--provider-gdrive: #1a73e8;

@@ -4,11 +4,13 @@
 	import { afterNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { preview } from '#lib/build.ts';
 	import { library } from '#lib/store/library.svelte.ts';
 	import { pwaUpdate } from '#lib/pwa/update.svelte.ts';
 	import { audioFiles } from '#lib/store/audio.svelte.ts';
 	import { gdrive } from '#lib/store/gdrive.svelte.ts';
 	import PlayerBar from '#lib/ui/PlayerBar.svelte';
+	import PreviewBanner from '#lib/ui/PreviewBanner.svelte';
 	import Toasts from '#lib/ui/Toasts.svelte';
 	import { ui } from '#lib/ui/state.svelte.ts';
 	import type { LayoutProps } from './$types';
@@ -35,6 +37,7 @@
 	});
 </script>
 
+{#if preview}<PreviewBanner build={preview} />{/if}
 {@render children()}
 
 {#if !fullScreen}<PlayerBar />{/if}

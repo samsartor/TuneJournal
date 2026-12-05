@@ -5,7 +5,8 @@ import { copyMissing, type CopyResult } from '#lib/domain/transfer.ts';
 import type { Library } from '#lib/domain/types.ts';
 import { sharesHistory } from './history';
 import { UnsavedJournal, journalKey } from './journal.ts';
-import { browserStorage, getRepo, openLibrary, setActiveLibraryUrl } from './repo';
+import { discardCopy, openActiveLibrary, pullFromSource, recopy } from './preview.ts';
+import { browserStorage, getRepo, setActiveLibraryUrl } from './repo';
 import { sync } from './sync.svelte.ts';
 
 type Status = 'idle' | 'loading' | 'ready' | 'error';
@@ -15,6 +16,8 @@ export type ImportResult = { mode: 'merged' } | ({ mode: 'copied' } & CopyResult
 export interface SwitchOptions {
 	/** Bring this device's current pieces along into the new library. */
 	mergeLocal?: boolean;
+	/** Don't offer the current library under "previous libraries": it's being thrown away. */
+	discard?: boolean;
 }
 
 class LibraryStore {
@@ -34,7 +37,7 @@ class LibraryStore {
 		if (this.status !== 'idle') return;
 		this.status = 'loading';
 		try {
-			this.#attach(await openLibrary());
+			this.#attach(await openActiveLibrary());
 			this.status = 'ready';
 		} catch (e) {
 			console.error('Failed to open library', e);
@@ -57,9 +60,12 @@ class LibraryStore {
 		const onChange = ({ doc }: { doc: Library }) => (this.doc = doc);
 		handle.on('change', onChange);
 		const unwatch = sync.watch(handle as DocHandle<unknown>);
+		// A preview's sandbox copy keeps up with the library it was copied from (a no-op otherwise).
+		const unpull = pullFromSource(handle);
 		this.#detach = () => {
 			handle.off('change', onChange);
 			unwatch();
+			unpull();
 		};
 	}
 
@@ -122,7 +128,10 @@ class LibraryStore {
 	 * IndexedDB, and its URL is remembered, but it's no longer opened. With `mergeLocal`, its pieces
 	 * come along first, merged the same way as an imported backup.
 	 */
-	async switchTo(handle: DocHandle<Library>, { mergeLocal = false }: SwitchOptions = {}) {
+	async switchTo(
+		handle: DocHandle<Library>,
+		{ mergeLocal = false, discard = false }: SwitchOptions = {}
+	) {
 		const old = this.#handle;
 		if (old?.documentId === handle.documentId) return;
 		const result = mergeLocal && old ? mergeInto(handle, old.doc()) : undefined;
@@ -131,11 +140,22 @@ class LibraryStore {
 		const repo = getRepo();
 		await repo.flush([handle.documentId, ...(old ? [old.documentId] : [])]);
 		const hadPieces = !!old && Object.keys(old.doc().pieces).length > 0;
-		setActiveLibraryUrl(handle.url, hadPieces ? old.url : undefined);
+		setActiveLibraryUrl(handle.url, hadPieces && !discard ? old.url : undefined);
 		this.#attach(handle);
 		this.error = undefined;
 		this.status = 'ready';
 		return result;
+	}
+
+	/**
+	 * In a preview, throws away the sandbox copy shown and copies its source again, for a clean
+	 * start from the real library as it is now.
+	 */
+	async recopy() {
+		const old = this.#handle;
+		if (!old) throw new Error('Library is not loaded');
+		await this.switchTo(await recopy(old.url), { discard: true });
+		discardCopy(old);
 	}
 }
 
