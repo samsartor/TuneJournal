@@ -12,9 +12,17 @@ const executablePath =
 // moved with E2E_PORT and E2E_SYNC_PORT (e2e/ports.ts).
 const SYNC_URL = `ws://localhost:${SYNC_PORT}`;
 
+function workerCount(value: string | undefined): number | string | undefined {
+	if (!value) return undefined;
+	return value.endsWith('%') ? value : Number(value);
+}
+
 export default defineConfig({
 	testDir: 'e2e',
 	fullyParallel: true,
+	// Each worker drives its own Chromium, and the default (half the cores) pins the CPU. Override
+	// with E2E_WORKERS (a count or a percentage like "50%").
+	workers: workerCount(process.env.E2E_WORKERS) ?? (process.env.CI ? undefined : 3),
 	forbidOnly: !!process.env.CI,
 	retries: process.env.CI ? 1 : 0,
 	reporter: 'list',
