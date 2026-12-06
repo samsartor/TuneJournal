@@ -1,5 +1,5 @@
 <!--
-	The import panel (PLAN.md §6.2): Upload, Google Drive (when configured), and paste a link
+	The import panel (PLAN.md §6.2): Upload, Google Drive, and paste a link
 	(YouTube, Spotify or anything else). Prominent when a piece has nothing to play yet.
 -->
 <script lang="ts">
@@ -8,7 +8,6 @@
 	import type { ClipId, PieceId } from '#lib/domain/types.ts';
 	import { detectLink, type DetectedLink } from '#lib/integrations/links.ts';
 	import type { OEmbed } from '#lib/integrations/oembed.ts';
-	import { gdrive } from '#lib/store/gdrive.svelte.ts';
 	import { oembed } from '#lib/store/oembed.svelte.ts';
 	import ProviderIcon from './ProviderIcon.svelte';
 	import { addFromDrive, addLink, addUpload } from './recordings.ts';
@@ -120,16 +119,14 @@
 			tabindex="-1"
 			onchange={upload}
 		/>
-		{#if gdrive.configured}
-			<button
-				type="button"
-				class="source"
-				disabled={busy}
-				onclick={() => run(() => addFromDrive(pieceId))}
-			>
-				<ProviderIcon provider="gdrive" label={false} /> Google Drive
-			</button>
-		{/if}
+		<button
+			type="button"
+			class="source"
+			disabled={busy}
+			onclick={() => run(() => addFromDrive(pieceId))}
+		>
+			<ProviderIcon provider="gdrive" label={false} /> Google Drive
+		</button>
 	</div>
 
 	<form class="paste" novalidate onsubmit={addPasted}>

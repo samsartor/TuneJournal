@@ -19,7 +19,6 @@
 	import { moveClip, moveClipBy } from '#lib/domain/recordings.ts';
 	import type { ClipId, Piece } from '#lib/domain/types.ts';
 	import { audioFiles } from '#lib/store/audio.svelte.ts';
-	import { gdrive } from '#lib/store/gdrive.svelte.ts';
 	import { library } from '#lib/store/library.svelte.ts';
 	import { oembed } from '#lib/store/oembed.svelte.ts';
 	import { synth } from '#lib/store/synth.svelte.ts';
@@ -223,7 +222,7 @@
 										}
 									]
 								: []),
-							...(localOnly && cached && gdrive.configured
+							...(localOnly && cached
 								? [{ label: 'Back up to Drive', run: () => void backUp(c.source.id) }]
 								: []),
 							{ label: 'Remove', run: () => removeRecording(piece.id, c.clip.id), danger: true }

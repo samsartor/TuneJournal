@@ -80,7 +80,7 @@ export async function addUpload(
 	};
 	const { clipId } = library.change((d) => addRecording(d, pieceId, source));
 	void fillDuration(id, blob);
-	if (gdrive.configured && gdrive.connected) void backUp(id, { quiet: true });
+	if (gdrive.connected) void backUp(id, { quiet: true });
 	return clipId;
 }
 

@@ -389,10 +389,9 @@ test('pages end where their content does, with and without the player', async ({
 	expect(end.y + end.height).toBeLessThanOrEqual(barTop);
 });
 
-/** Google Identity Services and Drive, stubbed: any client ID gets a token. */
+/** Google Identity Services, stubbed: any client ID gets a token. */
 async function mockGoogle(page: Page) {
-	const context = page.context();
-	await context.route('https://accounts.google.com/gsi/client', (route) =>
+	await page.context().route('https://accounts.google.com/gsi/client', (route) =>
 		route.fulfill({
 			status: 200,
 			contentType: 'text/javascript',
@@ -406,81 +405,31 @@ window.google = Object.assign(window.google || {}, { accounts: { oauth2: {
 } } });`
 		})
 	);
-	const drive: string[] = [];
-	await context.route(/^https:\/\/www\.googleapis\.com\/drive\/v3\/files/, (route) => {
-		const headers = {
-			'access-control-allow-origin': '*',
-			'access-control-allow-headers': 'authorization, content-type'
-		};
-		if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-		drive.push(route.request().headers().authorization ?? '');
-		return route.fulfill({
-			status: 200,
-			contentType: 'application/json',
-			headers,
-			body: JSON.stringify({ files: [] })
-		});
-	});
-	return drive;
 }
 
-test('Google Drive can be set up at runtime, on this device only', async ({
-	page,
-	baseURL
-}, info) => {
-	const drive = await mockGoogle(page);
+test('Google Drive works out of the box with the built-in settings', async ({ page }, info) => {
+	await mockGoogle(page);
 	await open(page);
 	await addTune(page, info, { title: 'Drive Jig' });
 	await openPiece(page, 'Drive Jig');
 	const addPanel = page.getByRole('group', { name: 'Add a recording' });
-	await expect(addPanel).toBeVisible();
-	await expect(addPanel.getByRole('button', { name: 'Google Drive' })).toHaveCount(0);
+	await expect(addPanel.getByRole('button', { name: 'Google Drive' })).toBeVisible();
 
 	await page.goto('/settings');
 	const section = page.getByTestId('drive-settings');
-	await expect(section.getByTestId('drive-status')).toHaveText(/Not set up yet/);
-	await expect(section.getByTestId('drive-origin')).toHaveText(new URL(baseURL!).origin);
-	await expect(section.getByText('Authorized JavaScript origins')).toBeVisible();
-	await section.getByLabel('OAuth client ID').fill('1234-test.apps.googleusercontent.com');
-	await section.getByLabel('API key').fill('AIzaTestKey');
-	await section.getByLabel('App ID (project number)').fill('not-a-number');
-	await expect(section.getByText('The app ID is the project number: digits only.')).toBeVisible();
-	await section.getByLabel('App ID (project number)').fill('1234');
-	await section.getByRole('button', { name: 'Save' }).click();
-	await expect(section.getByTestId('drive-status')).toHaveText(
-		'Set up with settings saved on this device.'
-	);
-
-	await section.getByRole('button', { name: 'Test connection' }).click();
-	await expect(section.getByTestId('drive-test')).toHaveText(/It works/);
-	expect(
-		await page.evaluate(
-			() => (window as unknown as { __gis: { clientIds: string[] } }).__gis.clientIds
-		)
-	).toEqual(['1234-test.apps.googleusercontent.com']);
-	expect(drive).toEqual(['Bearer token']);
+	await expect(section.getByTestId('drive-status')).toHaveText(/Not connected on this device/);
+	await expect(section.getByLabel('OAuth client ID')).toHaveCount(0);
+	await section.getByRole('button', { name: 'Connect Google Drive' }).click();
 	await expect(section.getByText('Connected on this device.')).toBeVisible();
-
-	// Saved on the device (it survives a reload), but never in the synced library.
-	await page.reload();
-	await expect(section.getByTestId('drive-status')).toHaveText(
-		'Set up with settings saved on this device.'
+	const clientIds = await page.evaluate(
+		() => (window as unknown as { __gis: { clientIds: string[] } }).__gis.clientIds
 	);
-	const [json] = await Promise.all([
-		page.waitForEvent('download'),
-		page.getByRole('button', { name: 'Export JSON' }).click()
-	]);
-	const exported = await (await json.createReadStream()).toArray();
-	expect(Buffer.concat(exported).toString()).not.toContain('1234-test');
+	// The built-in client ID, or a fork's PUBLIC_GOOGLE_CLIENT_ID override.
+	expect(clientIds).toEqual([expect.stringMatching(/\.apps\.googleusercontent\.com$/)]);
 
-	// Drive shows up elsewhere without a rebuild.
-	await page.getByRole('link', { name: '← All pieces' }).click();
-	await openPiece(page, 'Drive Jig');
-	await expect(addPanel.getByRole('button', { name: 'Google Drive' })).toBeVisible();
-
-	// Removing them hides Drive again.
-	await page.goto('/settings');
-	await section.getByRole('button', { name: 'Change Google Cloud settings…' }).click();
-	await section.getByRole('button', { name: 'Remove saved settings' }).click();
-	await expect(section.getByTestId('drive-status')).toHaveText(/Not set up yet/);
+	// Remembered on this device.
+	await page.reload();
+	await expect(section.getByText('Connected on this device.')).toBeVisible();
+	await section.getByRole('button', { name: 'Disconnect' }).click();
+	await expect(section.getByTestId('drive-status')).toHaveText(/Not connected on this device/);
 });
