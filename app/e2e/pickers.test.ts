@@ -439,14 +439,14 @@ test('previews play with the profile of the tuneâ€™s type tag, unless the pieceâ
 	await expect(reel).toHaveAttribute('data-state', 'playing', { timeout: 20_000 });
 	await expect
 		.poll(() => cachedRenderings(page))
-		.toContainEqual(expect.stringMatching(/:s1:.*:melody:hr1,30,10@1\.00$/));
+		.toContainEqual(expect.stringMatching(/:s1:.*:melody:he1,30,10@1\.00$/));
 	// A jig: the Jig profile (lilt 1.1).
 	const jig = results.getByRole('button', { name: "Preview Seamus Cooley's" });
 	await jig.click();
 	await expect(jig).toHaveAttribute('data-state', 'playing', { timeout: 20_000 });
 	await expect
 		.poll(() => cachedRenderings(page))
-		.toContainEqual(expect.stringMatching(/:s41400:.*:melody:hr1\.1,30,10@1\.00$/));
+		.toContainEqual(expect.stringMatching(/:s41400:.*:melody:he1\.1,30,10@1\.00$/));
 	await picker(page).getByRole('button', { name: 'Close' }).click();
 
 	// Tagged "Old Time" first: Old Time comes before Reel in the profiles, so it wins.
@@ -460,5 +460,5 @@ test('previews play with the profile of the tuneâ€™s type tag, unless the pieceâ
 	await expect(oldTime).toHaveAttribute('data-state', 'playing', { timeout: 20_000 });
 	await expect
 		.poll(() => cachedRenderings(page))
-		.toContainEqual(expect.stringMatching(/:s1:.*:melody:hr1\.5,-20,0@1\.00$/));
+		.toContainEqual(expect.stringMatching(/:s1:.*:melody:he1\.5,-20,0@1\.00$/));
 });

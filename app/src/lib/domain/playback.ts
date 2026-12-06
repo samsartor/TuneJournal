@@ -10,12 +10,20 @@
 // concurrent edits to different settings merge.
 
 import { getIndex } from './derived.ts';
-import { HUMANIZE_OFF, clampLilt, type Humanize } from './humanize.ts';
-import { canonicalTag, tagKey } from './ops.ts';
+import {
+	HUMANIZE_OFF,
+	clampLilt,
+	normalizeSteps,
+	type FeelSteps,
+	type Humanize,
+	type Meter
+} from './humanize.ts';
+import { addTag, canonicalTag, tagKey } from './ops.ts';
 import { compareOrder, orderAfter, orderBetween, ordersAfter } from './order.ts';
 import {
 	DEFAULT_SYNTH_OPTIONS,
 	MAX_TIMES_THROUGH,
+	TUNE_TYPES,
 	isInstrument,
 	type InstrumentId,
 	type SynthOptions
@@ -24,6 +32,7 @@ import type {
 	Clip,
 	Library,
 	Piece,
+	PieceId,
 	PlaybackProfile,
 	PlaybackProfileSettings,
 	PlaybackSettings
@@ -106,14 +115,56 @@ const clampAmount = (v: unknown, fallback: number) => {
 export function normalizeProfile(value: unknown): PlaybackProfileSettings {
 	const v = (value && typeof value === 'object' ? value : {}) as Partial<PlaybackProfileSettings>;
 	const times = Math.round(Number(v.timesThrough));
+	const steps = normalizeSteps(v.steps);
 	return {
 		instrument: isInstrument(v.instrument) ? v.instrument : AS_WRITTEN.instrument,
 		timesThrough: times >= 1 && times <= MAX_TIMES_THROUGH ? times : AS_WRITTEN.timesThrough,
 		chords: typeof v.chords === 'boolean' ? v.chords : AS_WRITTEN.chords,
 		lilt: clampLilt(v.lilt, AS_WRITTEN.lilt),
 		accent: clampAmount(v.accent, AS_WRITTEN.accent),
-		attack: clampAmount(v.attack, AS_WRITTEN.attack)
+		attack: clampAmount(v.attack, AS_WRITTEN.attack),
+		// Absent unless a step is edited, so unedited profiles look (and key) as they always did.
+		...(steps ? { steps } : {})
 	};
+}
+
+/** Every setting of a profile, in a fixed order, for comparing two (steps included). */
+export function settingsSignature(settings: PlaybackProfileSettings): string {
+	const s = normalizeProfile(settings);
+	return JSON.stringify([
+		s.instrument,
+		s.timesThrough,
+		s.chords,
+		s.lilt,
+		s.accent,
+		s.attack,
+		s.steps ?? null
+	]);
+}
+
+export function sameSettings(a: PlaybackProfileSettings, b: PlaybackProfileSettings): boolean {
+	return settingsSignature(a) === settingsSignature(b);
+}
+
+/** A meter written as "6/8". */
+export function parseMeter(text: string): Meter {
+	const [num, den] = text.split('/').map(Number);
+	return { num, den };
+}
+
+/** The meter steps were made for: 4/4 for eight in twos, 6/8 for six in threes, and so on. */
+export function stepsMeter(steps: FeelSteps): Meter {
+	return steps.group === 3 ? { num: steps.n, den: 8 } : { num: steps.n / 2, den: 4 };
+}
+
+/**
+ * The meter the Feel view draws a profile in when there's no tune playing: the one its steps were
+ * made for, otherwise its tag's tune type's (a "Jig" profile in 6/8), otherwise 4/4.
+ */
+export function profileMeter(key: string | undefined, settings: PlaybackProfileSettings): Meter {
+	if (settings.steps) return stepsMeter(settings.steps);
+	const type = key === undefined ? undefined : TUNE_TYPES[key];
+	return parseMeter(type?.meter ?? '4/4');
 }
 
 /** The library's playback settings (the seeded ones for a doc not yet migrated). */
@@ -186,7 +237,12 @@ export function synthOptionsOf(
 		instrument: (isInstrument(instrument) ? instrument : s.instrument) as InstrumentId,
 		timesThrough: s.timesThrough,
 		chords: s.chords,
-		humanize: { lilt: s.lilt, accent: s.accent, attack: s.attack }
+		humanize: {
+			lilt: s.lilt,
+			accent: s.accent,
+			attack: s.attack,
+			...(s.steps ? { steps: s.steps } : {})
+		}
 	};
 }
 
@@ -276,9 +332,59 @@ export function updateProfile(
 	const next = normalizeProfile({ ...normalizeProfile(target), ...patch });
 	let changed = false;
 	for (const field of Object.keys(patch) as (keyof PlaybackProfileSettings)[]) {
+		if (field === 'steps') {
+			// One value, replaced whole (or removed when no step is edited any more).
+			const now = normalizeProfile(target).steps;
+			if (JSON.stringify(now ?? null) === JSON.stringify(next.steps ?? null)) continue;
+			if (next.steps) target.steps = JSON.parse(JSON.stringify(next.steps)) as FeelSteps;
+			else delete target.steps;
+			changed = true;
+			continue;
+		}
 		if (!(field in next) || target[field] === next[field]) continue;
 		(target as unknown as Record<string, unknown>)[field] = next[field];
 		changed = true;
 	}
 	return changed;
+}
+
+/** Every setting, as a patch for `updateProfile` (`steps: undefined` clears them). */
+export function fullPatch(settings: PlaybackProfileSettings): Partial<PlaybackProfileSettings> {
+	const s = normalizeProfile(settings);
+	return { ...s, steps: s.steps };
+}
+
+/**
+ * Saves a Feel view draft (every setting in it) to a profile: a tag's, or the Default (`tag`
+ * undefined). A tag without a profile gets one, placed just before the profile the piece plays
+ * with now (so it takes effect for it); a tag the piece doesn't have is added to it. Returns the
+ * profile's key (undefined for the Default) and label, or undefined for a blank tag.
+ */
+export function saveFeel(
+	lib: Library,
+	pieceId: PieceId | undefined,
+	tag: string | undefined,
+	settings: PlaybackProfileSettings
+): { key: string | undefined; label: string } | undefined {
+	if (tag === undefined || tagKey(tag) === tagKey(DEFAULT_PROFILE_LABEL)) {
+		updateProfile(lib, undefined, fullPatch(settings));
+		return { key: undefined, label: DEFAULT_PROFILE_LABEL };
+	}
+	const key = tagKey(tag);
+	if (!key) return undefined;
+	const playback = ensurePlayback(lib);
+	const piece = pieceId ? lib.pieces[pieceId] : undefined;
+	if (!playback.profiles[key]) {
+		const current = piece ? profileFor(lib, piece).key : undefined;
+		addProfile(lib, tag);
+		const order = sortedProfiles(playback).map((p) => p.key!);
+		if (current !== undefined) {
+			// Just before the piece's profile.
+			const delta = order.indexOf(current) - order.indexOf(key);
+			if (delta < 0) moveProfile(lib, key, delta);
+		}
+	}
+	if (piece && !playbackTags(lib, piece).some((t) => tagKey(t) === key)) addTag(lib, piece.id, tag);
+	updateProfile(lib, key, fullPatch(settings));
+	return { key, label: playback.profiles[key].tag };
 }

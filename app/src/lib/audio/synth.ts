@@ -156,9 +156,10 @@ export async function renderTune(request: RenderRequest, soundFontUrl: string): 
 	}) as AudioTracks;
 	fitToSoundfont(sequence.tracks, request);
 	if (!(sequence.totalDuration > 0)) throw new SynthError('This setting has no notes to play.');
-	// Lilt and accents, before rendering; the attack shapes the rendered buffer afterwards.
-	// Off, nothing changes: the rendering is exactly the plain one.
-	const strongOnsets = isHumanizeOff(request.humanize)
+	// The feel (lilt, accents, steps), before rendering; the attack shapes the rendered buffer
+	// afterwards, at each onset by its own amount. Off, nothing changes: the rendering is exactly
+	// the plain one.
+	const attackOnsets = isHumanizeOff(request.humanize)
 		? []
 		: humanizeNotes({
 				tracks: sequence.tracks as unknown as NoteEvent[][],
@@ -204,9 +205,8 @@ export async function renderTune(request: RenderRequest, soundFontUrl: string): 
 	const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) =>
 		buffer.getChannelData(i)
 	);
-	const onsets = strongOnsets.map((t) => t * secondsPerWhole);
-	for (const channel of channels)
-		shapeAttack(channel, buffer.sampleRate, onsets, request.humanize.attack);
+	const onsets = attackOnsets.map((o) => ({ at: o.at * secondsPerWhole, amount: o.amount }));
+	for (const channel of channels) shapeAttack(channel, buffer.sampleRate, onsets);
 	const wav = encodeWav(channels, buffer.sampleRate, { mono: true, normalize: PEAK });
 	return { blob: new Blob([wav], { type: 'audio/wav' }), duration: buffer.duration };
 }

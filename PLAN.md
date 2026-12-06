@@ -184,7 +184,7 @@ interface PlaybackProfileSettings {        // flat, so concurrent edits to diffe
   timesThrough: number;                    // 1–4
   chords: boolean;
   lilt: number;                            // long:short ratio of the strong quaver, 0.5–2; 1 = even
-  accent: number;                          // −100…100 on the strong quavers; negative de-emphasises
+  accent: number;                          // −100…100 on the main beats; negative de-emphasises
   attack: number;                          // −100…100
 }
 
@@ -515,19 +515,27 @@ is a pure function of the seed, the start time and the library, and is unit-test
   recording. Speed re-renders at the new tempo rather than time-stretching (the stretched
   rendering bridges the fraction of a second until then), and the player, trim and playhead all
   work in *tune time* (seconds at 100%), so a trim means the same bars at every speed. How it
-  plays is set per tag in **playback profiles** (Settings → Synthesized playback, synced): the
-  profiles' tags are chips in priority order, with an add-a-tag search like a piece's tags and ×
-  to remove (with Undo); a fixed **Default** chip comes last and catches everything else. Tapping
-  a chip edits that profile: instrument (fiddle, flute, whistle, accordion, piano), times through
-  (1–4, the ABC's own repeats honoured), chord accompaniment, and a **Feel** group for the strong
-  quavers: **Lilt** (the long:short ratio, 1:2 to 2:1 in notches, "Even" in the middle),
-  **Accent** and **Attack** (−100 to +100; below 0 de-emphasises them), with "As written" and
-  "Default" (the tag's seeded feel) buttons, and ‹ Earlier / Later › to change its priority.
-  Sliders re-render once they settle. The recording's Edit dialog shows which profile applies
-  ("Playback: Reel profile", linking to it in Settings), an optional **Instrument** override for
-  that recording, and **Show notation** (abcjs sheet music, highlighting the note being
-  played). Without a chosen setting, or offline before the tune was ever loaded, the link opens
-  thesession.org as before. Decisions in §14 "Synthesized playback".
+  plays is set per tag in **playback profiles** (Settings → Synthesized playback, synced), listed
+  in priority order with ‹ › to reorder, × to remove (with Undo) and an add-a-tag search like a
+  piece's tags; a fixed **Default** comes last and catches everything else. A profile holds the
+  instrument (fiddle, flute, whistle, accordion, piano), times through (1–4, the ABC's own repeats
+  honoured), chord accompaniment, and the feel. The feel is edited in the **Feel view**, opened
+  from **Feel** on the player bar (and Shuffle's player) for a synth clip, or from **Edit** on a
+  profile in Settings. It has the settings above; three macro sliders, **Lilt** (the long:short ratio, 1:2 to 2:1 in notches, "Even" in the middle), **Accent** and
+  **Attack** (−100 to +100, on the bar's main beats: the downbeat most, the middle of the bar a
+  little less; below 0 de-emphasises them); and a **piano roll** of one bar's quavers.
+  Each step is drawn as it plays (the sliders' result with its own edits on top) and has handles
+  for its start, length, gain and attack, by touch, mouse or keyboard, with its values also as
+  numbers. Opened from the player, the view edits a temporary draft for the playing piece. It
+  plays at once (re-rendering 400 ms after changes settle), and "Save to…" keeps it in any tag's
+  profile, a new one, or Default. Opened from Settings, it edits that profile, with Save and Cancel.
+  Loading another piece while a draft has unsaved changes asks "Discard feel changes?". The
+  recording's Edit dialog shows which profile applies ("Playback: Reel profile", which opens that
+  profile's Feel view in Settings), an optional **Instrument** override for that recording, and
+  **Show notation** (abcjs sheet music, highlighting the note being played). On mobile the bar
+  has two rows: the title, then the time, loop, speed and Feel. Without a chosen setting, or
+  offline before the tune was ever loaded, the link opens thesession.org as before. Decisions in
+  §14 "Synthesized playback" and "Feel view".
 - The **trim editor** (Trim, and Split's region picker) has its own transport, since the
   mini-player bar sits behind its dialog: play/pause, a playhead you can tap or drag on the
   waveform (a plain timeline for YouTube, where we can't get the audio), two draggable start/end
@@ -981,6 +989,49 @@ Post-M6 notes:
   at 90% from the service worker's cache; a control run with that cache deleted fails); offline
   with nothing cached, the link opens thesession.org.
 
+**Post-M6: the Feel view** (decisions in §14 "Feel view")
+- [x] Per-step feel model (start offset, length, gain, attack) composed with the lilt/accent/
+      attack macros, interpolated between steps, remapped across meters; stored in profiles
+- [x] Feel view from the player bar: settings, macros and the piano-roll editor; a temporary
+      per-piece draft with a discard prompt; Save to any tag, a new tag, or Default
+- [x] Settings lists profiles with Edit opening the same view; mobile player bar on two rows
+
+Feel view notes:
+- Domain (`domain/humanize.ts`, pure): `STEP_CONTROLS` (the step controls' ranges, neutral values
+  and stored order: adding a control starts there), `normalizeSteps`/`stepsFrom`, `remapSteps`,
+  `liltStarts`, `composeSteps` (the one place macros and steps meet, for the renderer and the
+  roll), `offsetRange`, `withStep`, `stepWarp`; `beatGroups` groups know their place in the bar;
+  `humanizeNotes` returns per-onset attack amounts and `shapeAttack` takes them; `humanizeKey` adds
+  `;f{hash}`. `domain/hash.ts` (FNV-1a, moved out of synth.ts). `domain/playback.ts`: `steps` in
+  `normalizeProfile`/`updateProfile`/`synthOptionsOf`, `sameSettings`, `saveFeel`, `profileMeter`.
+  Store: `store/feel.svelte.ts` (the draft, the profile being edited, the discard prompt);
+  `store/synth.svelte.ts` keeps unsaved drafts' renderings in memory; the player asks
+  `feel.confirmLoad` before loading another piece and has `refreshSynth`. UI: `FeelView.svelte`,
+  `FeelRoll.svelte`, `FeelPrompt.svelte` (mounted by the root layout), `SynthOptions.svelte` (now
+  the view's settings and sliders), `PlaybackProfiles.svelte` (the list), PlayerBar (Feel, two
+  rows on mobile), ShufflePlayer (Feel) and the Shuffle route (asks before dealing), ClipDialog's
+  profile link (`/settings?profile=…`, `default` for Default).
+- Tests: `domain/humanize.test.ts` (composition with the macros, a slider keeping the manual deltas,
+  the gap between starts, the warp increasing and continuous across bar lines with a pickup and a
+  short bar, the warp at the composed starts, nothing before 0, lilt-only without offsets,
+  per-step gain/attack/length on notes, interpolation for triplets, a note's length from the step
+  its end falls in, tiling and 4/4 ↔ 6/8 remapping, the first edit storing the current meter,
+  normalization, keys); `domain/playback.test.ts` (no `steps` on old profiles, storing and
+  clearing, Automerge, the meter with no tune, `saveFeel` to a profile, a new tag before the
+  piece's, Default); `domain/synth.test.ts` (`;f` keys). Old renderings' tests are unchanged and
+  pass, so profiles without steps render as before. `e2e/feel.test.ts` (mobile and desktop): Feel
+  from the player bar, a step's gain from the keyboard, the re-render (not cached), Accent moving
+  the drawn step while its delta stays, dragging a start handle, "feel edited" in the bar, the
+  discard prompt (Keep editing reopens the view; Discard), Save to a new tag (placed before Reel,
+  then cached), Edit from Settings with Cancel and Save, a jig profile's roll in 6/8 edited from
+  the number fields. `e2e/synth.test.ts`'s profile tests go through Edit now, and
+  `e2e/recordings.test.ts` checks the clock on the bar's second row on phones.
+- Beat emphasis (2026-12-06, after listening): accent and attack moved from every group's first
+  quaver to the bar's main beats (`emphasisWeights`, `SECONDARY` = 0.7; §14 "Synth humanization"),
+  with the cache-key prefix `hr` → `he`. Tests: weights for 4/4, 2/2, 2/4, 3/4, 3/2, 3/8, 6/8,
+  9/8, 12/8, summing to 0, a pickup, the gain floor; velocities, onsets and compositions updated;
+  the Feel e2e checks the roll's weights and gains.
+
 **M7: Backend (as needed)**
 - [ ] Self-hosted sync server; migrate the doc off the public relay
 - [ ] yt-dlp extraction → asset store → offline YouTube clips with waveform
@@ -1396,7 +1447,7 @@ Post-M6 notes:
   editor draws the 100% rendering. The player re-renders in place when the options change or the
   piece's setting changes.
 - **Audio cache keys:** `synth:v{SYNTH_VERSION}:s{settingId}:{FNV hash of the full ABC}:{instrument}:{chords|
-  melody}[:t{semitones}][:hr{lilt},{accent},{attack}]@{tempo}` (the `h` part from §14 "Synth
+  melody}[:t{semitones}][:he{lilt},{accent},{attack}[;f{steps hash}]]@{tempo}` (the `h` part from §14 "Synth
   humanization"), so an edited setting, other times through or options never reuse
   a stale rendering. After each render we keep the 3 newest renderings of that tune and options
   and 24 synth renderings in all (they're regenerable); "Remove downloaded recordings" drops them
@@ -1482,11 +1533,9 @@ Post-M6 notes:
   the downbeat, 95 on other crotchet beats, 85 between); ours scales on top of that.
 - **The grid is the quaver**, in groups of 2 in simple meters (`x/4`, `x/2`: reels, hornpipes,
   barndances, strathspeys, polkas, waltzes, three-twos) and 3 in compound ones (`6/8`, `9/8`,
-  `12/8`, `3/8`: jigs, slip jigs, slides). Strong positions are the first of each group, counting
-  from 1 in the bar: 1 mod 2 (quavers 1, 3, 5, 7 of a reel bar, i.e. every crotchet beat) or
-  1 mod 3 (1, 4, 7, 10). Always these: no style setting moves them (2026-10-23, below). We read "the 1st and 3rd beat" as the first two strong quavers of that
-  rule rather than as crotchets 1 and 3, since the lilt is a quaver-pair thing and abcjs' velocity
-  already marks the bar's first beat. Other meters (5/8, 7/8, x/16) aren't humanized. The meter is
+  `12/8`, `3/8`: jigs, slip jigs, slides). The groups are the lilt's; the first of each group is
+  its "strong" quaver for the lilt only. Accent and attack go by beat emphasis instead (below,
+  2026-12-06). Other meters (5/8, 7/8, x/16) aren't humanized. The meter is
   the parsed tune's (`getMeterFraction`), which is the thesession type's (§14 synthesized playback).
 - **Bars come from abcjs' sequencer** (`abcjs.synth.sequence`, first voice, repeats expanded) by
   summing note durations up to each bar line, rather than from start times modulo the bar, since
@@ -1507,33 +1556,49 @@ Post-M6 notes:
   their reciprocals), shown as "1.5:1", "Even" or "1:1.5". The notation highlight still uses
   abcjs' even timing, so an off-beat note's highlight leads its sound a little (50 ms in a reel at
   2:1).
-- **Accent** multiplies velocity: strong ×(1 + k), others ×(1 − k/(group − 1)), k = accent/100 ×
-  0.5, so the average stays about the same; rounded and clamped to 1–127 (abcjs keys sounds by
-  integer velocity; `place-note` maps velocity linearly to gain, v/96). Grace notes keep abcjs'
-  own velocity (⅔ of their main note's); off-grid notes (triplet middles) are left alone.
+- **Beat emphasis (2026-12-06, replacing "strong = 1 mod 2 / 1 mod 3" for accent and attack):**
+  the first version accented the first quaver of every group (1, 3, 5, 7 of a reel bar). That came
+  from reading "the 1st and 3rd beat" as quavers, which was a misreading: it means crotchets 1 and
+  3, i.e. quavers 1 and 5, with the downbeat a bit stronger. Now each step of the bar has a weight
+  w (`emphasisWeights`), from the meter's main beats (a crotchet in x/4, a minim in x/2, a dotted
+  crotchet in compound meters). The downbeat has 1. With an even number of beats, the beat at the
+  middle of the bar has `SECONDARY` (0.7) and the others 0: 4/4 and 2/2 emphasize quavers 1 and 5
+  (3 and 7 neutral), 6/8 1 and 4, 2/4 1 and 3, 12/8 1 and 7. With an odd number (3/4, 9/8, 3/2),
+  every other beat has 0.7; with one (3/8), only the downbeat. In x/2 the crotchets between the
+  minim beats are neutral too, so 2/2 is weighted like 4/4. The steps that aren't beats share one
+  negative weight so the weights sum to 0 (−0.425 in 4/4 and 6/8, −0.85 in 2/4, −0.8 in 3/4).
+  A pickup's and a short bar's steps take their weights from their place in the bar, counted as
+  the lilt's groups are. The lilt is unchanged.
+- **Accent** multiplies velocity by 1 + k·w, k = accent/100 × 0.5 (so ×1.5 on the downbeat at
+  100), floored at 0.1 (the weights keep it above 0.5 anyway), so the average stays about the
+  same; rounded and clamped to 1–127 (abcjs keys sounds by integer velocity; `place-note` maps
+  velocity linearly to gain, v/96). Grace notes keep abcjs' own velocity (⅔ of their main note's);
+  off-grid notes (triplet middles) are left alone.
 - **Grace notes (fixed 2026-10-23):** abcjs' flattener plays graces *inside* their main note's
   time: `writeGraceNotes` puts them at the main note's written start (style `'grace'`, velocity
   ⅔), together taking half its length, and the main note then starts halfway through
   (`p.duration /= 2; p.start += p.duration`). So `{g}A2` on a beat became a grace on the beat and
   an A on the off-beat quaver, which counted as weak and got softened, and `{ag}f` put f off the
   grid. Now a note that starts where a run of graces (just before it in the track) ends takes its
-  stress from where the run starts, its written position: the main note gets the strong or weak
-  accent and the attack onset (at its own, warped, start), the graces are never accented, and both
+  stress from where the run starts, its written position: the main note gets that step's accent
+  and attack (at its own, warped, start), the graces are never accented, and both
   still go through the lilt warp. Unit tests use abcjs' real sequence for such a tune.
-- **Attack**: abcjs can't change a sample's attack, so after rendering, each strong onset (after
+- **Attack**: abcjs can't change a sample's attack, so after rendering, each emphasized onset (after
   the warp, in seconds; a graced note's own start, not its graces') gets a 50 ms gain envelope on the mixed buffer, `1 + b(1 − x)²`, with
-  b = 2 × attack/100 above 0 (×3 at the onset at 100) or attack/100 below (a fade in from silence
-  at −100), cut short at the next strong onset. Clipping isn't an issue: the buffer is float, and
+  b = 2 × a/100 above 0 (×3 at the onset at 100) or a/100 below (a fade in from silence at −100),
+  where a = attack × max(w, 0) (since 2026-12-06: the downbeat gets it all, the secondary beat 0.7
+  of it, the rest none), cut short at the next shaped onset. Clipping isn't an issue: the buffer is float, and
   the WAV is normalized to the 0.89 peak afterwards.
 - **No style setting (2026-10-23):** the first version had an Old-time style that moved accent
   and attack to the last quaver of each group. It's gone: old-time is a profile with a negative
-  accent, which softens the strong quavers and so makes the others relatively stronger, and
+  accent, which softens the main beats and so makes the others relatively stronger, and
   nothing inverts a slider silently.
 - **Settings** come from the piece's tag playback profile (§14 "Tag playback profiles"). As
   written (lilt 1, accent 0, attack 0) the renderer skips humanization entirely, so the rendering
   is byte-identical to the plain one and its cache key has no humanize part. Otherwise the key part
-  is `hr{lilt},{accent},{attack}` (e.g. `hr1.5,-20,0`); the `hr` sets these apart from the first
-  version's `h20,20,15` keys, whose lilt scale and grace handling differ. Sliders commit 400 ms
+  is `he{lilt},{accent},{attack}` (e.g. `he1.5,-20,0`), plus `;f{hash}` with per-step edits. The
+  `he` (2026-12-06, beat emphasis) sets these apart from `hr` (accent on every group's first
+  quaver) and the first version's `h20,20,15`, which sound different. Sliders commit 400 ms
   after the last movement or on release.
 
 **Decided for tag playback profiles (2026-10-23)**
@@ -1574,7 +1639,132 @@ Post-M6 notes:
   select button on each chip and a fixed Default chip. Priority changes with ‹ Earlier / Later ›
   buttons on the selected profile rather than dragging chips: chips wrap, and buttons work the
   same with touch and keyboard. Undo is the toast's, for removal only; there's no undo history
-  for slider edits.
+  for slider edits. (Superseded 2026-12-06: Settings lists the profiles with ‹ › and an Edit
+  button that opens the Feel view; see "Feel view".)
+
+**Decided for the Feel view (2026-12-06)**
+
+The lilt, accent and attack sliders grow into a **Feel view**: an editor for how each quaver of
+a bar is played, opened from the player. It's for experimenting, so expect the controls to
+change. Keep the model easy to extend: every field is optional and normalized with a default, so
+adding a control needs no migration.
+
+- **The grid stays the quaver,** one bar of it: 8 steps in a reel bar (4/4), 6 in a jig (6/8),
+  9 in a slip jig, 4 in a polka (2/4), 6 in a waltz (3/4) and so on (`meterGrid`). Meters we don't
+  humanize (5/8, 7/8, x/16) show the view without the roll, with a note that the meter isn't
+  supported. Changing the grid to crotchets later should stay possible.
+- **Each step** has four manual controls, stored as deltas on top of the macros (below):
+  - **start offset**, in quavers (−0.5 to +0.5), with neighbouring starts kept at least 0.2
+    quaver apart. Every step can move, including the downbeat. The starts are knots of one
+    piecewise-linear, monotonic time warp that repeats every bar and is continuous across bar
+    lines. It replaces `liltWarp` and works with the same groups (pickups counted from the bar's
+    end, short bars). Nothing moves before 0.
+  - **length**, as a fraction of the time to the next step's start (0.2 to 1.5; 1 plays as
+    today). This is articulation: it changes how long the note sounds and doesn't move the next
+    step. A note covering several steps takes the length of the step its end falls in.
+  - **gain**, a velocity multiplier (0 to 2; the vertical axis).
+  - **attack**, −100 to +100, the same envelope as today's attack (`shapeAttack`), but applied
+    at each step's onsets with that step's own amount, not only the emphasized ones.
+- **The macro sliders compose with manual edits.** Lilt, accent and attack stay as sliders with
+  today's meanings and ranges, and the manual steps sit on top of what they produce:
+  effective start = lilt warp of the nominal start + offset; effective gain = accent's gain
+  (1 + k·w, by the step's beat emphasis w, see "Synth humanization") × manual gain; effective
+  attack = clamp(attack macro × max(w, 0) + manual attack) (as of 2026-12-06; the first version
+  used the strong/weak quavers of each group). Moving a slider keeps the manual edits; dragging in the roll
+  keeps the sliders. Only "As written" clears both.
+- **Notes between steps** (triplet middles, 16ths) go through the same warp. Their gain,
+  attack and length are interpolated linearly between the two steps around them, by position.
+  This is a first try, to be judged by ear. Grace notes keep today's rule: the main note gets
+  the stress of the graces' written position, and the graces keep abcjs' velocity.
+- **Storage:** `PlaybackProfileSettings` keeps `lilt`, `accent` and `attack` (the macros) and gains
+  an optional `steps` field: `{ group: 2 | 3, n: number, s: [offset, length, gain, attack][] }`.
+  It's stored as one value (last writer wins), and it's absent when no step has been edited, so
+  existing profiles and older clients are unaffected and there's no schema bump. Normalizing clamps
+  every number and drops malformed entries. The cache key's humanize part adds `;f{hash}` of the
+  normalized steps when there are any.
+- **Remapping to another meter:** steps stored for the meter they were made on (`group`, `n`)
+  apply to a bar of the same group size by tiling group-wise: the target's group *g*, position *p*
+  takes the source's group *g mod groups*, position *p*. Across group sizes (a reel profile on a
+  jig), position 0 takes the source's position 0, and every other position takes the source's
+  last position in the group. The macros don't need remapping. The view shows "Made for 4/4" when
+  it's remapping. The first edit in the roll stores the steps for the current meter.
+- **The roll** draws each step as a trapezoid in its column: from the effective start to the
+  end of its length, its height the effective gain, and its leading edge steep or slanted by its
+  attack (a sharper attack than the sample's own shows as a spike at the front). Bar and group
+  lines in the background, emphasized steps marked by weight (the downbeat's fill and number
+  strongest, the secondary beat's lighter; beat lines darker than the lilt's group lines). The handles are the left edge (start), right edge
+  (length), top (gain) and top-left corner (attack). They're pointer-draggable with touch-sized
+  hit areas, and keyboard-adjustable with the selected step's values also shown as numbers.
+  Changes re-render once they settle (400 ms, as sliders do now).
+- **The draft:** opening the view from the player starts a draft of the full playback settings
+  for the playing piece: instrument, times through, chords, macros and steps. It starts from the
+  piece's resolved profile, with the recording's instrument override if it has one. Edits apply
+  to that piece's synth playback at once, and are temporary. The view's header names the source
+  profile ("From Reel" and "edited" when the draft differs). The draft lasts until a
+  *different piece* is loaded in the player. Loading another piece while the draft differs from
+  its source asks "Discard feel changes?" (Discard / Keep editing, where Keep editing cancels the
+  load). Shuffle's own dealing goes through the same check. Drafts render in memory and aren't
+  written to the OPFS audio cache, so experiments don't fill it.
+- **Saving** (from "Save to…"): any tag, picked with the same tag search as a piece's tags
+  (including typing a new one), or Default. Saving writes every setting in the draft to that
+  profile. A tag without a profile gets one, placed just before the profile the piece uses now,
+  so it takes effect for this piece. A new tag that the piece doesn't have is added to the piece.
+  Afterwards the draft counts as saved (no discard prompt) until it's edited again. "Reset"
+  returns the draft to the source profile; "As written" sets the macros to as written and
+  clears the steps.
+- **Instrument** in the Feel view is temporary like everything else. The recording's
+  instrument override is still changed only in its Edit dialog.
+- **Settings:** the Synthesized playback section lists the profiles in priority order, with
+  ‹ › to reorder, × to remove (with Undo), an add-a-tag search, and an **Edit** button on each
+  (and on Default). Edit opens the same Feel view on that profile, with Save and Cancel instead
+  of "Save to…". With no tune to play, it doesn't play anything, and the roll uses the meter the
+  profile's steps were made for, otherwise its tag's tune type (`TUNE_TYPES`), otherwise 4/4.
+  The old inline `SynthOptions` form goes away. The recording dialog's "Playback: Reel profile"
+  link opens that profile's Edit.
+- **Player bar:** a **Feel** button for synth clips. On mobile the bar gets a second row for
+  time, loop, speed and Feel, so the title has its own row. The view is a full-screen sheet on
+  mobile and a dialog on desktop.
+
+- **Sliders are the baseline, steps build on them (2026-12-06, from the user):** the roll always
+  draws the effective values, the macros' result plus the manual deltas, so moving a slider
+  visibly changes the roll. Dragging (or typing) in the roll changes only the manual deltas and
+  never moves a slider. Unit-tested (`composeSteps` after a slider change keeps `manual` and changes
+  the effective start and gain) and e2e (Accent moves the drawn step's height; the step's own Gain
+  field stays at 1.2).
+
+**As built (2026-12-06): calls made where the spec left room**
+
+- **Back-compat by construction:** without steps, the renderer runs the macros-only path (the
+  lilt-only warp, accent and attack by beat emphasis, off-grid notes untouched). Profiles that are
+  fully as written still render byte-identically with no humanize key. (Before the 2026-12-06 beat
+  emphasis this path was exactly the old renderer; with emphasis, steps-free profiles with nonzero
+  accent or attack sound different, as intended, under new `he` keys.) With steps but no start offsets, the warp is still `liltWarp`. With offsets, it's
+  `stepWarp`: the lilt warp plus each step's offset, interpolated by position between steps, with
+  knots at every grid point and group edge. Where the bar pattern can't hold (a short bar next to
+  an odd one), the knots are kept strictly increasing (at least a tenth of the nominal time).
+- **The 0.2-quaver gap** is kept by pushing later starts (never the bar's first step), across the
+  bar line too. The roll's drag and the number fields clamp the offset to that range
+  (`offsetRange`), so what's stored is what plays.
+- **Length:** a note starting off a step takes the length interpolated at its start, applied to its
+  own (warped) time; a note over several steps sounds from the start of the step its end falls in
+  for that step's length. Grace notes keep their length.
+- **Normalizing:** a malformed step (not a list of numbers) becomes neutral rather than being
+  removed, so the others keep their positions; a bad group or count drops the whole set. Steps that
+  are all neutral are stored as absent (so editing back to neutral removes them).
+- **Feel in Shuffle:** Shuffle's own player has the Feel button too, since the bar isn't shown
+  there. Entering Shuffle loads its first card through the player, so a dirty draft for another
+  piece asks then; the end screen's Reshuffle (no card up) doesn't ask.
+- **Edit from Settings while a synth tune is loaded** plays that tune with the profile being edited
+  (until Save or Cancel), unless the tune has unsaved draft changes of its own. With nothing
+  loaded, nothing plays, as the spec says. Escape and × cancel.
+- **Unsaved drafts' renderings** are kept in memory (the latest 6), never in OPFS. Whether options
+  are an unsaved draft's is part of the player's render signature, so saving re-renders once and
+  the kept rendering is then written to the cache.
+- **Buttons:** Reset and As written; the old seeded "Default" feel button is gone (Reset returns to
+  the source profile). Closing the player bar keeps the draft. The "Saved to …" toast shows
+  behind the modal, so the view's header ("From Lumpy", no "edited") is the immediate feedback; if
+  the profile saved to comes after the one the piece plays with, the toast says so.
+- **Picker previews** of a piece with a draft play the draft (they resolve options per piece).
 
 **Decided for seeded Shuffle (2026-10-23)**
 

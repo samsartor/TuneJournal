@@ -12,6 +12,7 @@ import {
 } from '#lib/domain/synth.ts';
 import type { Clip, ClipId, Piece, PieceId, Source } from '#lib/domain/types.ts';
 import { audioFiles } from '#lib/store/audio.svelte.ts';
+import { feel } from '#lib/store/feel.svelte.ts';
 import { library } from '#lib/store/library.svelte.ts';
 import { synth } from '#lib/store/synth.svelte.ts';
 import { scoreMap } from '#lib/ui/follow.ts';
@@ -65,6 +66,8 @@ class PlayerStore {
 	readonly bounds = $derived(clipBounds(this.trim, this.duration));
 	/** A synthesized tune's part and bar starts (tune time), for the seek bar; none if unknown. */
 	marks = $state.raw<TuneMarks>();
+	/** How many renderings of the loaded synth clip have been heard (each speed or option change). */
+	renders = $state(0);
 
 	#adapter?: PlayerAdapter;
 	#off?: () => void;
@@ -102,7 +105,8 @@ class PlayerStore {
 
 	/**
 	 * Loads a clip into the bar and (by default) plays it. A link-only clip opens in a new tab
-	 * instead, leaving whatever is playing alone.
+	 * instead, leaving whatever is playing alone. Another piece than the Feel view draft's asks
+	 * first if the draft has unsaved edits, and doesn't load if the answer is "Keep editing".
 	 */
 	async open(pieceId: PieceId, clipId: ClipId, { autoplay = true }: OpenOptions = {}) {
 		const found = this.#lookup(pieceId, clipId);
@@ -115,6 +119,7 @@ class PlayerStore {
 			if (autoplay) await this.#link.play();
 			return;
 		}
+		if (!(await feel.confirmLoad(pieceId))) return;
 		if (this.isCurrent(pieceId, clipId) && !this.error && !this.loading) {
 			this.endPreview();
 			if (autoplay) await this.play();
@@ -133,6 +138,7 @@ class PlayerStore {
 		this.time = clip.start ?? 0;
 		this.duration = source.durationSec;
 		this.renderedTempo = undefined;
+		this.renders = 0;
 		this.#clearMarks();
 		try {
 			const playable = await this.#resolve(kind, clip, source);
@@ -193,6 +199,7 @@ class PlayerStore {
 			// The marks change with what's heard: when a rendering is swapped in, not when asked for.
 			adapter.onSwap((blob) => {
 				if (this.#adapter !== adapter) return;
+				this.renders++;
 				this.#heard = this.#blobSignatures.get(blob);
 				void this.#publishMarks();
 			});
@@ -306,18 +313,25 @@ class PlayerStore {
 			this.close();
 			return;
 		}
-		if (this.#adapter instanceof SynthAdapter && this.current) {
-			const signature = this.#synthSignature(this.current.pieceId, this.current.clipId);
-			if (signature && signature !== this.#synthRendered) {
-				this.#synthRendered = signature;
-				// The marks follow once the new rendering is swapped in (see `onSwap`).
-				this.#adapter.rerender({ force: true });
-			}
-		}
+		this.refreshSynth();
 		if (this.previewing) return;
 		if (clip.start === this.trim.start && clip.end === this.trim.end) return;
 		this.trim = { start: clip.start, end: clip.end };
 		this.#adapter?.setBounds(clip.start, clip.end);
+	}
+
+	/**
+	 * Re-renders a loaded synthesized tune, in place, if its setting or options (its profile, or
+	 * a Feel view draft for it) changed since it was last rendered.
+	 */
+	refreshSynth() {
+		if (!(this.#adapter instanceof SynthAdapter) || !this.current) return;
+		const signature = this.#synthSignature(this.current.pieceId, this.current.clipId);
+		if (signature && signature !== this.#synthRendered) {
+			this.#synthRendered = signature;
+			// The marks follow once the new rendering is swapped in (see `onSwap`).
+			this.#adapter.rerender({ force: true });
+		}
 	}
 
 	/**
@@ -387,9 +401,12 @@ class PlayerStore {
 	}
 }
 
-/** A rendering's identity besides speed and pitch: which setting, with which options. */
+/**
+ * A rendering's identity besides speed and pitch: which setting, with which options, and whether
+ * they're an unsaved Feel view draft's (so saving one re-renders it into the audio cache).
+ */
 function synthSignatureOf(target: SynthTarget, options: SynthOptions): string {
-	return JSON.stringify([target.settingId, options]);
+	return JSON.stringify([target.settingId, options, feel.isUnsaved(options)]);
 }
 
 export const player = new PlayerStore();

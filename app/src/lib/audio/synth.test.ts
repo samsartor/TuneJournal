@@ -78,7 +78,7 @@ describe('humanizing abcjs sequences', () => {
 		expect(tune.sequence.tracks).toEqual(before);
 
 		const onsets = humanizeNotes(input({ lilt: 2, accent: 50, attack: 50 }));
-		// Two strong quavers a bar (1 and 4): 2 parts of 8 bars, each repeated, twice through.
+		// Two emphasized quavers a bar (1 and 4): 2 parts of 8 bars, each repeated, twice through.
 		expect(onsets).toHaveLength(2 * 64);
 		let end = 0;
 		for (const note of tune.notes) {
@@ -125,26 +125,27 @@ describe('humanizing abcjs sequences', () => {
 		it('stresses the main note from where its graces start, and leaves the graces alone', () => {
 			const { input, melody } = graced();
 			const before = melody().map((n) => n.volume);
-			const onsets = humanizeNotes(input({ lilt: 1, accent: 40, attack: 20 }));
+			const onsets = humanizeNotes(input({ lilt: 1, accent: 40, attack: 20 })).map((o) => o.at);
 			const after = melody().map((n) => n.volume);
 			// Graces keep their velocity.
 			melody().forEach((n, i) => {
 				if (n.style === 'grace') expect(after[i]).toBe(before[i]);
 			});
-			// A (after {g}, written on beat 1) and f (after {ag}, on beat 3): strong, ×1.2.
+			// A (after {g}, written on the downbeat): ×1.2; f (after {ag}, on beat 3, the bar's middle):
+			// the secondary emphasis, ×1.14.
 			expect(after[1]).toBe(Math.round((before[1] as number) * 1.2));
-			expect(after[6]).toBe(Math.round((before[6] as number) * 1.2));
-			// F and A between them: an off-beat (weak) and a beat (strong) as written.
-			expect(after[2]).toBe(Math.round((before[2] as number) * 1.2));
-			expect(after[3]).toBe(Math.round((before[3] as number) * 0.8));
+			expect(after[6]).toBe(Math.round((before[6] as number) * 1.14));
+			// F and A between them: beat 2 (neutral) and an off-beat quaver (a little softer).
+			expect(after[2]).toBe(before[2]);
+			expect(after[3]).toBe(Math.round((before[3] as number) * (1 - 0.2 * 0.425)));
 			// The attack onsets are the main notes', not the graces': A at a quaver, f at 5/8, and
 			// nothing at 0 or 1/2 where the graces start.
 			expect(onsets).toContain(E);
 			expect(onsets).toContain(0.5 + E);
 			expect(onsets).not.toContain(0);
 			expect(onsets).not.toContain(0.5);
-			// Beat 2 (F) is strong with no graces: its onset is its own.
-			expect(onsets).toContain(0.25);
+			// Beat 2 (F) is neutral: no attack.
+			expect(onsets).not.toContain(0.25);
 		});
 
 		it('still lilts graces and main notes together, keeping them in order', () => {

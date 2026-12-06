@@ -296,15 +296,24 @@ async function synthSettings(page: Page, info: TestInfo) {
 	return section;
 }
 
-/** A profile chip's select button in Settings. */
-const chip = (section: Locator, tag: string) =>
+/** The profiles listed in Settings, in order. */
+const profileOrder = (section: Locator) =>
 	section
-		.getByRole('list', { name: 'Current profiles' })
-		.getByRole('button', { name: tag, exact: true });
+		.getByRole('list', { name: 'Profiles' })
+		.getByTestId('profile')
+		.locator('.label')
+		.allTextContents();
 
-/** The profile chips, in order. */
-const chipOrder = (section: Locator) =>
-	section.getByRole('list', { name: 'Current profiles' }).locator('.select').allTextContents();
+/** Opens a profile's Feel view from Settings ("Edit"), and returns the dialog. */
+async function editProfile(section: Locator, tag: string) {
+	await section.getByRole('button', { name: `Edit ${tag}`, exact: true }).click();
+	const view = section.page().getByRole('dialog', { name: `${tag} profile` });
+	await expect(view).toBeVisible();
+	return view;
+}
+
+/** A Feel view's playback settings and macro sliders. */
+const options = (view: Locator) => view.getByRole('group', { name: 'Playback settings' });
 
 test('a recording can only override its instrument; times through come from its profile', async ({
 	page
@@ -332,7 +341,7 @@ test('a recording can only override its instrument; times through come from its 
 	await instrument.selectOption('flute');
 	await expect
 		.poll(() => cachedRenderings(page), { timeout: 15_000 })
-		.toContainEqual(expect.stringMatching(/:flute:melody:hr1,30,10@1\.00$/));
+		.toContainEqual(expect.stringMatching(/:flute:melody:he1,30,10@1\.00$/));
 
 	// Notation, with the playing note highlighted.
 	await edit.getByRole('button', { name: 'Show notation' }).click();
@@ -359,28 +368,30 @@ test('a recording can only override its instrument; times through come from its 
 	await row.getByRole('button', { name: /^Actions for/ }).click();
 	await page.getByRole('menuitem', { name: 'Edit…' }).click();
 
-	// "Change in Settings" opens the Reel profile there. One time through: the loaded tune is
-	// re-rendered in place, half as long.
-	await edit.getByRole('link', { name: 'Change in Settings' }).click();
-	const section = page.locator('section#synth');
-	await expect(chip(section, 'Reel')).toHaveAttribute('aria-pressed', 'true');
-	const reel = section.getByRole('group', { name: 'Reel profile' });
-	await expect(reel.getByLabel('Instrument')).toHaveValue('fiddle');
-	await reel.getByLabel('Times through').selectOption('1');
+	// "Playback: Reel profile" opens the Reel profile's Feel view in Settings. One time through:
+	// the loaded tune plays with the profile being edited, half as long, before it's even saved.
+	await edit.getByRole('link', { name: 'Reel profile' }).click();
+	const reel = page.getByRole('dialog', { name: 'Reel profile' });
+	await expect(reel).toBeVisible();
+	await expect(options(reel).getByLabel('Instrument')).toHaveValue('fiddle');
+	await options(reel).getByLabel('Times through').selectOption('1');
 	await expect.poll(() => end(page), { timeout: 15_000 }).toBeLessThan(COOLEYS_SECONDS / 2 + 1);
 	expect(await end(page)).toBeGreaterThan(COOLEYS_SECONDS / 2 - 0.5);
-	await reel.getByLabel('Chord accompaniment').check();
+	await options(reel).getByLabel('Chord accompaniment').check();
+	await reel.getByRole('button', { name: 'Save' }).click();
+	await expect(reel).toBeHidden();
 
-	// Synced library settings: kept across reloads.
+	// Synced library settings: kept across reloads (and the link isn't opened again).
 	await page.reload();
-	await chip(section, 'Reel').click();
-	await expect(reel.getByLabel('Times through')).toHaveValue('1');
-	await expect(reel.getByLabel('Chord accompaniment')).toBeChecked();
+	const section = page.locator('section#synth');
+	await expect(page.getByRole('dialog', { name: 'Reel profile' })).toHaveCount(0);
+	const again = await editProfile(section, 'Reel');
+	await expect(options(again).getByLabel('Times through')).toHaveValue('1');
+	await expect(options(again).getByLabel('Chord accompaniment')).toBeChecked();
+	await again.getByRole('button', { name: 'Cancel' }).click();
 	// Other profiles keep theirs.
-	await chip(section, 'Jig').click();
-	await expect(
-		section.getByRole('group', { name: 'Jig profile' }).getByLabel('Times through')
-	).toHaveValue('2');
+	const jig = await editProfile(section, 'Jig');
+	await expect(options(jig).getByLabel('Times through')).toHaveValue('2');
 });
 
 test('Shuffle plays a synthesized setting', async ({ page }, info) => {
@@ -508,25 +519,25 @@ test('profiles: tags, order, and a profile’s feel changes how a tagged tune re
 	await expect(bar).toHaveAttribute('data-playing', 'true', { timeout: 20_000 });
 	await bar.getByRole('button', { name: 'Pause' }).click();
 	// Tagged Reel by thesession: the Reel profile's feel, keyed by its settings.
-	const reelKey = /:melody:hr1,30,10@1\.00$/;
+	const reelKey = /:melody:he1,30,10@1\.00$/;
 	await expect.poll(() => cachedRenderings(page)).toContainEqual(expect.stringMatching(reelKey));
 
 	const section = await synthSettings(page, info);
-	expect(await chipOrder(section)).toEqual(['Old Time', 'Reel', 'Jig', 'Default']);
-	// Default is selected first, and can't be removed.
-	await expect(chip(section, 'Default')).toHaveAttribute('aria-pressed', 'true');
-	await expect(section.getByRole('button', { name: 'Remove tag Default' })).toHaveCount(0);
-	await expect(
-		section.getByRole('group', { name: 'Default profile' }).getByLabel('Lilt')
-	).toHaveAttribute('aria-valuetext', 'Even');
+	expect(await profileOrder(section)).toEqual(['Old Time', 'Reel', 'Jig', 'Default']);
+	// Default is last, and can't be removed or moved.
+	await expect(section.getByRole('button', { name: 'Remove Default' })).toHaveCount(0);
+	await expect(section.getByRole('button', { name: 'Move Default earlier' })).toHaveCount(0);
+	const fallback = await editProfile(section, 'Default');
+	await expect(options(fallback).getByLabel('Lilt')).toHaveAttribute('aria-valuetext', 'Even');
+	await fallback.getByRole('button', { name: 'Cancel' }).click();
 
 	// The Reel profile: as written gives the plain rendering, with the key it always had.
-	await chip(section, 'Reel').click();
-	const reel = section.getByRole('group', { name: 'Reel profile' });
-	await expect(reel.getByLabel('Accent')).toHaveValue('30');
-	await expect(reel.getByLabel('Lilt')).toHaveAttribute('aria-valuetext', 'Even');
+	let reel = await editProfile(section, 'Reel');
+	await expect(options(reel).getByLabel('Accent')).toHaveValue('30');
+	await expect(options(reel).getByLabel('Lilt')).toHaveAttribute('aria-valuetext', 'Even');
 	await reel.getByRole('button', { name: 'As written' }).click();
-	await expect(reel.getByLabel('Accent')).toHaveValue('0');
+	await expect(options(reel).getByLabel('Accent')).toHaveValue('0');
+	await reel.getByRole('button', { name: 'Save' }).click();
 	const plainKey = /:melody@1\.00$/;
 	await expect
 		.poll(() => cachedRenderings(page), { timeout: 15_000 })
@@ -540,10 +551,12 @@ test('profiles: tags, order, and a profile’s feel changes how a tagged tune re
 	expect(plain.offBeat).toBeLessThan(0.165);
 
 	// A 2:1 lilt (the slider's last notch): the off-beat starts 50 ms later; bar lines don't move.
-	const lilt = reel.getByLabel('Lilt');
+	reel = await editProfile(section, 'Reel');
+	const lilt = options(reel).getByLabel('Lilt');
 	await lilt.fill((await lilt.getAttribute('max')) as string);
-	await expect(reel.locator('output').first()).toHaveText('2:1');
-	const lilted = /:melody:hr2,0,0@1\.00$/;
+	await expect(options(reel).locator('output').first()).toHaveText('2:1');
+	await reel.getByRole('button', { name: 'Save' }).click();
+	const lilted = /:melody:he2,0,0@1\.00$/;
 	await expect
 		.poll(() => cachedRenderings(page), { timeout: 15_000 })
 		.toContainEqual(expect.stringMatching(lilted));
@@ -552,19 +565,23 @@ test('profiles: tags, order, and a profile’s feel changes how a tagged tune re
 	expect(swung.offBeat - plain.offBeat).toBeLessThan(0.07);
 	expect(swung.duration).toBeCloseTo(plain.duration, 3);
 	// …and below Even (1:2), the reverse.
-	await lilt.fill('0');
-	await expect(reel.locator('output').first()).toHaveText('1:2');
-	const reversed = /:melody:hr0\.5,0,0@1\.00$/;
+	reel = await editProfile(section, 'Reel');
+	await options(reel).getByLabel('Lilt').fill('0');
+	await expect(options(reel).locator('output').first()).toHaveText('1:2');
+	await reel.getByRole('button', { name: 'Save' }).click();
+	const reversed = /:melody:he0\.5,0,0@1\.00$/;
 	await expect
 		.poll(() => cachedRenderings(page), { timeout: 15_000 })
 		.toContainEqual(expect.stringMatching(reversed));
 	expect((await renderedAudio(page, reversed)).offBeat - plain.offBeat).toBeLessThan(-0.03);
 	await shot(page, info, 'synth-profiles');
-	// "Default" goes back to the Reel's seeded feel.
-	await reel.getByRole('button', { name: 'Default' }).click();
-	await expect(reel.getByLabel('Accent')).toHaveValue('30');
-	await expect(reel.getByLabel('Attack')).toHaveValue('10');
-	await expect(lilt).toHaveAttribute('aria-valuetext', 'Even');
+	// Back to the Reel's seeded feel.
+	reel = await editProfile(section, 'Reel');
+	await options(reel).getByLabel('Lilt').fill('11');
+	await options(reel).getByLabel('Accent').fill('30');
+	await options(reel).getByLabel('Attack').fill('10');
+	await expect(options(reel).getByLabel('Lilt')).toHaveAttribute('aria-valuetext', 'Even');
+	await reel.getByRole('button', { name: 'Save' }).click();
 
 	// Old Time comes first: tagging the reel "Old Time" plays it old-time.
 	await page.getByRole('link', { name: '← All pieces' }).click();
@@ -577,14 +594,13 @@ test('profiles: tags, order, and a profile’s feel changes how a tagged tune re
 	await edit.getByRole('button', { name: 'Done' }).click();
 	await expect
 		.poll(() => cachedRenderings(page), { timeout: 15_000 })
-		.toContainEqual(expect.stringMatching(/:melody:hr1\.5,-20,0@1\.00$/));
+		.toContainEqual(expect.stringMatching(/:melody:he1\.5,-20,0@1\.00$/));
 
 	// Reordered, Reel before Old Time, it plays as a Reel again.
 	const again = await synthSettings(page, info);
-	await chip(again, 'Reel').click();
-	await again.getByRole('button', { name: '‹ Earlier' }).click();
-	await expect.poll(() => chipOrder(again)).toEqual(['Reel', 'Old Time', 'Jig', 'Default']);
-	await expect(again.getByRole('button', { name: '‹ Earlier' })).toBeDisabled();
+	await again.getByRole('button', { name: 'Move Reel earlier' }).click();
+	await expect.poll(() => profileOrder(again)).toEqual(['Reel', 'Old Time', 'Jig', 'Default']);
+	await expect(again.getByRole('button', { name: 'Move Reel earlier' })).toBeDisabled();
 	await expect
 		.poll(async () => (await cachedRenderings(page)).filter((k) => reelKey.test(k)).length, {
 			timeout: 15_000
@@ -596,46 +612,47 @@ test('profiles: tags, order, and a profile’s feel changes how a tagged tune re
 test('profiles: adding and removing a tag, with undo', async ({ page }) => {
 	await page.getByRole('link', { name: 'Settings' }).click();
 	const section = page.locator('section#synth');
-	const input = section.getByRole('combobox', { name: 'Profiles' });
+	const input = section.getByRole('combobox', { name: 'Add a profile' });
 	await input.fill('Hornpipe');
 	await input.press('Enter');
 	await expect
-		.poll(() => chipOrder(section))
+		.poll(() => profileOrder(section))
 		.toEqual(['Old Time', 'Reel', 'Jig', 'Hornpipe', 'Default']);
-	// The new one is selected, as written, on the Default's instrument.
-	await expect(chip(section, 'Hornpipe')).toHaveAttribute('aria-pressed', 'true');
-	const hornpipe = section.getByRole('group', { name: 'Hornpipe profile' });
-	await expect(hornpipe.getByLabel('Accent')).toHaveValue('0');
-	await hornpipe.getByLabel('Accent').fill('40');
-	await expect(hornpipe.locator('output').nth(1)).toHaveText('+40');
+	// As written, on the Default's instrument.
+	const hornpipe = await editProfile(section, 'Hornpipe');
+	await expect(options(hornpipe).getByLabel('Accent')).toHaveValue('0');
+	await options(hornpipe).getByLabel('Accent').fill('40');
+	await expect(options(hornpipe).locator('output').nth(1)).toHaveText('+40');
+	await hornpipe.getByRole('button', { name: 'Save' }).click();
+	await expect(section.getByRole('listitem', { name: 'Hornpipe profile' })).toContainText(
+		'accent +40'
+	);
 	// Adding "Default", or a tag twice, adds nothing.
 	await input.fill('default');
 	await input.press('Enter');
 	await input.fill('reel');
 	await input.press('Enter');
 	await expect
-		.poll(() => chipOrder(section))
+		.poll(() => profileOrder(section))
 		.toEqual(['Old Time', 'Reel', 'Jig', 'Hornpipe', 'Default']);
-	await expect(chip(section, 'Reel')).toHaveAttribute('aria-pressed', 'true');
 
 	// Removing one, with undo.
-	await section.getByRole('button', { name: 'Remove tag Jig' }).click();
-	await expect.poll(() => chipOrder(section)).toEqual(['Old Time', 'Reel', 'Hornpipe', 'Default']);
+	await section.getByRole('button', { name: 'Remove Jig' }).click();
+	await expect
+		.poll(() => profileOrder(section))
+		.toEqual(['Old Time', 'Reel', 'Hornpipe', 'Default']);
 	await page.getByRole('button', { name: 'Undo' }).click();
 	await expect
-		.poll(() => chipOrder(section))
+		.poll(() => profileOrder(section))
 		.toEqual(['Old Time', 'Reel', 'Jig', 'Hornpipe', 'Default']);
-	await section.getByRole('button', { name: 'Remove tag Old Time' }).click();
-	await expect.poll(() => chipOrder(section)).toEqual(['Reel', 'Jig', 'Hornpipe', 'Default']);
+	await section.getByRole('button', { name: 'Remove Old Time' }).click();
+	await expect.poll(() => profileOrder(section)).toEqual(['Reel', 'Jig', 'Hornpipe', 'Default']);
 
 	// Later moves one down; kept across reloads (it's in the synced library).
-	await chip(section, 'Reel').click();
-	await section.getByRole('button', { name: 'Later ›' }).click();
-	await expect.poll(() => chipOrder(section)).toEqual(['Jig', 'Reel', 'Hornpipe', 'Default']);
+	await section.getByRole('button', { name: 'Move Reel later' }).click();
+	await expect.poll(() => profileOrder(section)).toEqual(['Jig', 'Reel', 'Hornpipe', 'Default']);
 	await page.reload();
-	await expect.poll(() => chipOrder(section)).toEqual(['Jig', 'Reel', 'Hornpipe', 'Default']);
-	await chip(section, 'Hornpipe').click();
-	await expect(
-		section.getByRole('group', { name: 'Hornpipe profile' }).getByLabel('Accent')
-	).toHaveValue('40');
+	await expect.poll(() => profileOrder(section)).toEqual(['Jig', 'Reel', 'Hornpipe', 'Default']);
+	const again = await editProfile(section, 'Hornpipe');
+	await expect(options(again).getByLabel('Accent')).toHaveValue('40');
 });

@@ -10,6 +10,9 @@ import {
 	moveProfile,
 	normalizeProfile,
 	parseLegacySynthOptions,
+	profileMeter,
+	sameSettings,
+	saveFeel,
 	playbackOf,
 	profileFor,
 	removeProfile,
@@ -294,5 +297,92 @@ describe('editing profiles', () => {
 			normalizeProfile({ instrument: 'banjo', timesThrough: 0, lilt: 'x', accent: 1e9 })
 		).toEqual({ ...AS_WRITTEN, accent: 100 });
 		expect(SEED_PROFILES.map((s) => s.tag)).toEqual(['Old Time', 'Reel', 'Jig']);
+	});
+});
+
+describe('per-step feel in profiles', () => {
+	const steps = { group: 2 as const, n: 8, s: [[0.1, 1, 1.5, 0]] };
+
+	it('is absent unless a step is edited, so old profiles look and resolve as before', () => {
+		const lib = emptyLibrary();
+		expect('steps' in normalizeProfile(playbackOf(lib).profiles.reel)).toBe(false);
+		expect('steps' in synthOptionsFor(lib, lib.pieces[piece(lib, ['Reel'])]).humanize).toBe(false);
+		expect(
+			normalizeProfile({ steps: { group: 2, n: 8, s: [[0, 1, 1, 0]] } }).steps
+		).toBeUndefined();
+	});
+
+	it('is normalized, stored whole, and cleared', () => {
+		const lib = emptyLibrary();
+		expect(updateProfile(lib, 'reel', { steps: { ...steps, s: [[3, 1, 9, 0]] } })).toBe(true);
+		expect(playbackOf(lib).profiles.reel.steps!.s[0]).toEqual([0.5, 1, 2, 0]);
+		expect(updateProfile(lib, 'reel', { steps: { ...steps, s: [[3, 1, 9, 0]] } })).toBe(false);
+		const id = piece(lib, ['Reel']);
+		expect(synthOptionsFor(lib, lib.pieces[id]).humanize.steps).toBeDefined();
+		expect(updateProfile(lib, 'reel', { steps: undefined })).toBe(true);
+		expect('steps' in playbackOf(lib).profiles.reel).toBe(false);
+	});
+
+	it('works in Automerge', () => {
+		let doc = Automerge.from(
+			emptyLibrary() as unknown as Record<string, unknown>
+		) as Automerge.Doc<Library>;
+		doc = Automerge.change(doc, (d) => void updateProfile(d, 'reel', { steps }));
+		doc = Automerge.change(
+			doc,
+			(d) => void updateProfile(d, 'reel', { steps: { ...steps, s: [] } })
+		);
+		expect('steps' in (Automerge.toJS(doc) as Library).settings.playback!.profiles.reel).toBe(
+			false
+		);
+	});
+
+	it('picks a meter for a profile with no tune: its steps’, its tag’s type, or 4/4', () => {
+		expect(profileMeter('jig', AS_WRITTEN)).toEqual({ num: 6, den: 8 });
+		expect(profileMeter('slip jig', AS_WRITTEN)).toEqual({ num: 9, den: 8 });
+		expect(profileMeter('old time', AS_WRITTEN)).toEqual({ num: 4, den: 4 });
+		expect(profileMeter('jig', { ...AS_WRITTEN, steps })).toEqual({ num: 4, den: 4 });
+		expect(profileMeter(undefined, { ...AS_WRITTEN, steps: { group: 3, n: 9, s: [] } })).toEqual({
+			num: 9,
+			den: 8
+		});
+	});
+});
+
+describe('saving a Feel view draft', () => {
+	const draft = {
+		...AS_WRITTEN,
+		instrument: 'flute',
+		lilt: 1.4,
+		steps: { group: 2 as const, n: 8, s: [[0.1, 1, 1, 0]] }
+	};
+
+	it('writes every setting to an existing profile', () => {
+		const lib = emptyLibrary();
+		const id = piece(lib, ['Reel']);
+		expect(saveFeel(lib, id, 'reel', draft)).toEqual({ key: 'reel', label: 'Reel' });
+		expect(sameSettings(normalizeProfile(playbackOf(lib).profiles.reel), draft)).toBe(true);
+		expect(profileFor(lib, lib.pieces[id]).key).toBe('reel');
+	});
+
+	it('creates a profile just before the piece’s, and tags the piece', () => {
+		const lib = emptyLibrary();
+		const id = piece(lib, ['Reel']);
+		expect(saveFeel(lib, id, 'Lumpy', draft)).toEqual({ key: 'lumpy', label: 'Lumpy' });
+		expect(labels(lib)).toEqual(['Old Time', 'Lumpy', 'Reel', 'Jig']);
+		expect(Object.keys(lib.pieces[id].tags)).toContain('Lumpy');
+		expect(profileFor(lib, lib.pieces[id]).key).toBe('lumpy');
+		expect(normalizeProfile(playbackOf(lib).profiles.lumpy).instrument).toBe('flute');
+	});
+
+	it('saves to Default', () => {
+		const lib = emptyLibrary();
+		const id = piece(lib, []);
+		expect(saveFeel(lib, id, undefined, draft)).toEqual({ key: undefined, label: 'Default' });
+		expect(sameSettings(normalizeProfile(playbackOf(lib).default), draft)).toBe(true);
+		// A piece on Default saving to a new tag: the new profile is last, and still applies.
+		saveFeel(lib, id, 'Mine', { ...draft, lilt: 1 });
+		expect(labels(lib).at(-1)).toBe('Mine');
+		expect(profileFor(lib, lib.pieces[id]).key).toBe('mine');
 	});
 });

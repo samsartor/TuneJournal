@@ -1,8 +1,9 @@
 <!--
 	The persistent mini-player (PLAN.md §6.6). Fixed to the bottom of every page; it publishes its
 	height as --player-h so pages, toasts and the floating buttons sit above it. Its top edge is the
-	seek bar (EdgeScrubber), the full width of the screen for fine scrubbing; the times sit under
-	the title.
+	seek bar (EdgeScrubber), the full width of the screen for fine scrubbing. On mobile it has two
+	rows: the title (and the piece) with play and close, then the times, loop, speed and, for a
+	synthesized tune, Feel (which opens the Feel view, §14 "Feel view"). On desktop, one row.
 -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
@@ -12,6 +13,7 @@
 	import { untitled } from '#lib/domain/format.ts';
 	import { formatKey } from '#lib/domain/key.ts';
 	import { recordingTitle } from '#lib/domain/providers.ts';
+	import { feel } from '#lib/store/feel.svelte.ts';
 	import { library } from '#lib/store/library.svelte.ts';
 	import { oembed } from '#lib/store/oembed.svelte.ts';
 	import ProviderIcon from './ProviderIcon.svelte';
@@ -85,6 +87,7 @@
 		data-loop={player.loop}
 		data-kind={player.kind}
 		data-rendered-tempo={player.renderedTempo ?? ''}
+		data-renders={player.renders}
 	>
 		<!-- A fresh seek bar for each clip: no drag carries over to the next one. -->
 		{#key `${current.pieceId}/${current.clipId}`}
@@ -125,21 +128,31 @@
 				</div>
 				{#if player.error}
 					<p class="error" role="alert">{player.error}</p>
-				{:else}
+				{:else if piece}
 					<div class="line sub">
-						{#if piece}
-							<a class="piece" href={resolve('/(main)/piece/[id]', { id: piece.id })}
-								>{piece.title ?? untitled(piece.kind)}{#if key}&nbsp;· {formatKey(key)}{/if}</a
-							>
-						{/if}
-						<span class="times"
-							><span data-testid="scrub-time">{formatTime(scrubbing ?? player.time)}</span>
-							<span>/&nbsp;<span data-testid="scrub-end">{formatTime(shownEnd)}</span></span></span
+						<a class="piece" href={resolve('/(main)/piece/[id]', { id: piece.id })}
+							>{piece.title ?? untitled(piece.kind)}{#if key}&nbsp;· {formatKey(key)}{/if}</a
 						>
+						{#if feel.draft?.pieceId === piece.id && feel.isDirty(feel.draft)}<span
+								class="edited"
+								title="Playing with unsaved feel changes">feel edited</span
+							>{/if}
 					</div>
 				{/if}
 			</div>
 
+			<button
+				type="button"
+				class="icon-btn close"
+				aria-label="Close player"
+				onclick={() => player.close()}>×</button
+			>
+		</div>
+		<div class="row controls">
+			<span class="times"
+				><span data-testid="scrub-time">{formatTime(scrubbing ?? player.time)}</span>
+				<span>/&nbsp;<span data-testid="scrub-end">{formatTime(shownEnd)}</span></span></span
+			>
 			<button
 				type="button"
 				class="icon-btn loop"
@@ -156,12 +169,14 @@
 				aria-controls="player-speed"
 				onclick={() => (speedOpen = !speedOpen)}>{formatRate(player.rate)}</button
 			>
-			<button
-				type="button"
-				class="icon-btn close"
-				aria-label="Close player"
-				onclick={() => player.close()}>×</button
-			>
+			{#if player.kind === 'synth'}
+				<button
+					type="button"
+					class="btn-quiet feel"
+					title="How it’s played: lilt, accents and each quaver of the bar"
+					onclick={() => feel.openForPiece(current.pieceId, current.clipId)}>Feel</button
+				>
+			{/if}
 		</div>
 		<div class="speed-panel" class:open={speedOpen} id="player-speed">
 			<SpeedControl rate={player.rate} onchange={(r) => player.setRate(r)} />
@@ -257,17 +272,33 @@
 		font-size: 0.8125rem;
 	}
 
-	/* Never clipped: once the piece's link has shrunk away, the end time wraps under the time. */
+	/* The second row (mobile): the clock on the left, the controls on the right. */
+	.controls {
+		padding-left: var(--space-1);
+	}
+
 	.times {
-		flex: 0 1 auto;
+		flex: 1 0 auto;
 		display: flex;
-		flex-wrap: wrap;
-		justify-content: flex-end;
 		column-gap: 0.25em;
-		margin-left: auto;
 		color: var(--color-muted);
+		font-size: 0.8125rem;
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
+	}
+
+	.edited {
+		flex: none;
+		padding: 0 0.4rem;
+		border-radius: 999px;
+		background: var(--color-accent-soft);
+		font-size: 0.75rem;
+		white-space: nowrap;
+	}
+
+	.feel {
+		flex: none;
+		padding: 0 var(--space-2);
 	}
 
 	.title {
@@ -350,18 +381,27 @@
 			display: none;
 		}
 
+		.times {
+			flex: none;
+			order: 1;
+		}
+
 		.speed-panel {
 			display: block;
-			order: 1;
+			order: 2;
 			padding: 0;
 		}
 
 		.loop {
-			order: 2;
+			order: 3;
+		}
+
+		.feel {
+			order: 4;
 		}
 
 		.close {
-			order: 3;
+			order: 5;
 		}
 	}
 </style>

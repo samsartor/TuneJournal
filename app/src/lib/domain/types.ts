@@ -3,6 +3,8 @@
 // Automerge rejects `undefined` values, so optional fields must be omitted (or deleted), never
 // set to `undefined`. Write `delete piece.skill`, not `piece.skill = undefined`.
 
+import type { FeelSteps } from './humanize.ts';
+
 declare const brand: unique symbol;
 type Brand<T, B extends string> = T & { readonly [brand]: B };
 
@@ -155,6 +157,12 @@ export interface PlaybackProfileSettings {
 	accent: number;
 	/** −100 to 100. */
 	attack: number;
+	/**
+	 * Per-step edits on top of lilt, accent and attack (PLAN.md §14 "Feel view"), for the meter
+	 * they were made on. One value (replaced whole, last writer wins); absent when no step is
+	 * edited, so older clients and profiles are unaffected.
+	 */
+	steps?: FeelSteps;
 }
 
 export interface PlaybackProfile extends PlaybackProfileSettings {
