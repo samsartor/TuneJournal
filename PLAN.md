@@ -184,7 +184,7 @@ interface PlaybackProfileSettings {        // flat, so concurrent edits to diffe
   timesThrough: number;                    // 1–4
   chords: boolean;
   lilt: number;                            // long:short ratio of the strong quaver, 0.5–2; 1 = even
-  accent: number;                          // −100…100 on the strong quavers; negative de-emphasises
+  accent: number;                          // −100…100 on the main beats; negative de-emphasises
   attack: number;                          // −100…100
 }
 
@@ -521,9 +521,9 @@ is a pure function of the seed, the start time and the library, and is unit-test
   instrument (fiddle, flute, whistle, accordion, piano), times through (1–4, the ABC's own repeats
   honoured), chord accompaniment, and the feel. The feel is edited in the **Feel view**, opened
   from **Feel** on the player bar (and Shuffle's player) for a synth clip, or from **Edit** on a
-  profile in Settings. It has the settings above; three macro sliders for the strong quavers,
-  **Lilt** (the long:short ratio, 1:2 to 2:1 in notches, "Even" in the middle), **Accent** and
-  **Attack** (−100 to +100; below 0 de-emphasises them); and a **piano roll** of one bar's quavers.
+  profile in Settings. It has the settings above; three macro sliders, **Lilt** (the long:short ratio, 1:2 to 2:1 in notches, "Even" in the middle), **Accent** and
+  **Attack** (−100 to +100, on the bar's main beats: the downbeat most, the middle of the bar a
+  little less; below 0 de-emphasises them); and a **piano roll** of one bar's quavers.
   Each step is drawn as it plays (the sliders' result with its own edits on top) and has handles
   for its start, length, gain and attack, by touch, mouse or keyboard, with its values also as
   numbers. Opened from the player, the view edits a temporary draft for the playing piece. It
@@ -1026,6 +1026,11 @@ Feel view notes:
   then cached), Edit from Settings with Cancel and Save, a jig profile's roll in 6/8 edited from
   the number fields. `e2e/synth.test.ts`'s profile tests go through Edit now, and
   `e2e/recordings.test.ts` checks the clock on the bar's second row on phones.
+- Beat emphasis (2026-12-06, after listening): accent and attack moved from every group's first
+  quaver to the bar's main beats (`emphasisWeights`, `SECONDARY` = 0.7; §14 "Synth humanization"),
+  with the cache-key prefix `hr` → `he`. Tests: weights for 4/4, 2/2, 2/4, 3/4, 3/2, 3/8, 6/8,
+  9/8, 12/8, summing to 0, a pickup, the gain floor; velocities, onsets and compositions updated;
+  the Feel e2e checks the roll's weights and gains.
 
 **M7: Backend (as needed)**
 - [ ] Self-hosted sync server; migrate the doc off the public relay
@@ -1442,7 +1447,7 @@ Feel view notes:
   editor draws the 100% rendering. The player re-renders in place when the options change or the
   piece's setting changes.
 - **Audio cache keys:** `synth:v{SYNTH_VERSION}:s{settingId}:{FNV hash of the full ABC}:{instrument}:{chords|
-  melody}[:t{semitones}][:hr{lilt},{accent},{attack}]@{tempo}` (the `h` part from §14 "Synth
+  melody}[:t{semitones}][:he{lilt},{accent},{attack}[;f{steps hash}]]@{tempo}` (the `h` part from §14 "Synth
   humanization"), so an edited setting, other times through or options never reuse
   a stale rendering. After each render we keep the 3 newest renderings of that tune and options
   and 24 synth renderings in all (they're regenerable); "Remove downloaded recordings" drops them
@@ -1528,11 +1533,9 @@ Feel view notes:
   the downbeat, 95 on other crotchet beats, 85 between); ours scales on top of that.
 - **The grid is the quaver**, in groups of 2 in simple meters (`x/4`, `x/2`: reels, hornpipes,
   barndances, strathspeys, polkas, waltzes, three-twos) and 3 in compound ones (`6/8`, `9/8`,
-  `12/8`, `3/8`: jigs, slip jigs, slides). Strong positions are the first of each group, counting
-  from 1 in the bar: 1 mod 2 (quavers 1, 3, 5, 7 of a reel bar, i.e. every crotchet beat) or
-  1 mod 3 (1, 4, 7, 10). Always these: no style setting moves them (2026-10-23, below). We read "the 1st and 3rd beat" as the first two strong quavers of that
-  rule rather than as crotchets 1 and 3, since the lilt is a quaver-pair thing and abcjs' velocity
-  already marks the bar's first beat. Other meters (5/8, 7/8, x/16) aren't humanized. The meter is
+  `12/8`, `3/8`: jigs, slip jigs, slides). The groups are the lilt's; the first of each group is
+  its "strong" quaver for the lilt only. Accent and attack go by beat emphasis instead (below,
+  2026-12-06). Other meters (5/8, 7/8, x/16) aren't humanized. The meter is
   the parsed tune's (`getMeterFraction`), which is the thesession type's (§14 synthesized playback).
 - **Bars come from abcjs' sequencer** (`abcjs.synth.sequence`, first voice, repeats expanded) by
   summing note durations up to each bar line, rather than from start times modulo the bar, since
@@ -1553,33 +1556,49 @@ Feel view notes:
   their reciprocals), shown as "1.5:1", "Even" or "1:1.5". The notation highlight still uses
   abcjs' even timing, so an off-beat note's highlight leads its sound a little (50 ms in a reel at
   2:1).
-- **Accent** multiplies velocity: strong ×(1 + k), others ×(1 − k/(group − 1)), k = accent/100 ×
-  0.5, so the average stays about the same; rounded and clamped to 1–127 (abcjs keys sounds by
-  integer velocity; `place-note` maps velocity linearly to gain, v/96). Grace notes keep abcjs'
-  own velocity (⅔ of their main note's); off-grid notes (triplet middles) are left alone.
+- **Beat emphasis (2026-12-06, replacing "strong = 1 mod 2 / 1 mod 3" for accent and attack):**
+  the first version accented the first quaver of every group (1, 3, 5, 7 of a reel bar). That came
+  from reading "the 1st and 3rd beat" as quavers, which was a misreading: it means crotchets 1 and
+  3, i.e. quavers 1 and 5, with the downbeat a bit stronger. Now each step of the bar has a weight
+  w (`emphasisWeights`), from the meter's main beats (a crotchet in x/4, a minim in x/2, a dotted
+  crotchet in compound meters). The downbeat has 1. With an even number of beats, the beat at the
+  middle of the bar has `SECONDARY` (0.7) and the others 0: 4/4 and 2/2 emphasize quavers 1 and 5
+  (3 and 7 neutral), 6/8 1 and 4, 2/4 1 and 3, 12/8 1 and 7. With an odd number (3/4, 9/8, 3/2),
+  every other beat has 0.7; with one (3/8), only the downbeat. In x/2 the crotchets between the
+  minim beats are neutral too, so 2/2 is weighted like 4/4. The steps that aren't beats share one
+  negative weight so the weights sum to 0 (−0.425 in 4/4 and 6/8, −0.85 in 2/4, −0.8 in 3/4).
+  A pickup's and a short bar's steps take their weights from their place in the bar, counted as
+  the lilt's groups are. The lilt is unchanged.
+- **Accent** multiplies velocity by 1 + k·w, k = accent/100 × 0.5 (so ×1.5 on the downbeat at
+  100), floored at 0.1 (the weights keep it above 0.5 anyway), so the average stays about the
+  same; rounded and clamped to 1–127 (abcjs keys sounds by integer velocity; `place-note` maps
+  velocity linearly to gain, v/96). Grace notes keep abcjs' own velocity (⅔ of their main note's);
+  off-grid notes (triplet middles) are left alone.
 - **Grace notes (fixed 2026-10-23):** abcjs' flattener plays graces *inside* their main note's
   time: `writeGraceNotes` puts them at the main note's written start (style `'grace'`, velocity
   ⅔), together taking half its length, and the main note then starts halfway through
   (`p.duration /= 2; p.start += p.duration`). So `{g}A2` on a beat became a grace on the beat and
   an A on the off-beat quaver, which counted as weak and got softened, and `{ag}f` put f off the
   grid. Now a note that starts where a run of graces (just before it in the track) ends takes its
-  stress from where the run starts, its written position: the main note gets the strong or weak
-  accent and the attack onset (at its own, warped, start), the graces are never accented, and both
+  stress from where the run starts, its written position: the main note gets that step's accent
+  and attack (at its own, warped, start), the graces are never accented, and both
   still go through the lilt warp. Unit tests use abcjs' real sequence for such a tune.
-- **Attack**: abcjs can't change a sample's attack, so after rendering, each strong onset (after
+- **Attack**: abcjs can't change a sample's attack, so after rendering, each emphasized onset (after
   the warp, in seconds; a graced note's own start, not its graces') gets a 50 ms gain envelope on the mixed buffer, `1 + b(1 − x)²`, with
-  b = 2 × attack/100 above 0 (×3 at the onset at 100) or attack/100 below (a fade in from silence
-  at −100), cut short at the next strong onset. Clipping isn't an issue: the buffer is float, and
+  b = 2 × a/100 above 0 (×3 at the onset at 100) or a/100 below (a fade in from silence at −100),
+  where a = attack × max(w, 0) (since 2026-12-06: the downbeat gets it all, the secondary beat 0.7
+  of it, the rest none), cut short at the next shaped onset. Clipping isn't an issue: the buffer is float, and
   the WAV is normalized to the 0.89 peak afterwards.
 - **No style setting (2026-10-23):** the first version had an Old-time style that moved accent
   and attack to the last quaver of each group. It's gone: old-time is a profile with a negative
-  accent, which softens the strong quavers and so makes the others relatively stronger, and
+  accent, which softens the main beats and so makes the others relatively stronger, and
   nothing inverts a slider silently.
 - **Settings** come from the piece's tag playback profile (§14 "Tag playback profiles"). As
   written (lilt 1, accent 0, attack 0) the renderer skips humanization entirely, so the rendering
   is byte-identical to the plain one and its cache key has no humanize part. Otherwise the key part
-  is `hr{lilt},{accent},{attack}` (e.g. `hr1.5,-20,0`); the `hr` sets these apart from the first
-  version's `h20,20,15` keys, whose lilt scale and grace handling differ. Sliders commit 400 ms
+  is `he{lilt},{accent},{attack}` (e.g. `he1.5,-20,0`), plus `;f{hash}` with per-step edits. The
+  `he` (2026-12-06, beat emphasis) sets these apart from `hr` (accent on every group's first
+  quaver) and the first version's `h20,20,15`, which sound different. Sliders commit 400 ms
   after the last movement or on release.
 
 **Decided for tag playback profiles (2026-10-23)**
@@ -1645,12 +1664,13 @@ adding a control needs no migration.
     step. A note covering several steps takes the length of the step its end falls in.
   - **gain**, a velocity multiplier (0 to 2; the vertical axis).
   - **attack**, −100 to +100, the same envelope as today's attack (`shapeAttack`), but applied
-    at each step's onsets with that step's own amount, not only the strong ones.
+    at each step's onsets with that step's own amount, not only the emphasized ones.
 - **The macro sliders compose with manual edits.** Lilt, accent and attack stay as sliders with
   today's meanings and ranges, and the manual steps sit on top of what they produce:
-  effective start = lilt warp of the nominal start + offset; effective gain = accent's
-  strong/weak gain × manual gain; effective attack = clamp(the attack macro on strong steps,
-  0 on others, + manual attack). Moving a slider keeps the manual edits; dragging in the roll
+  effective start = lilt warp of the nominal start + offset; effective gain = accent's gain
+  (1 + k·w, by the step's beat emphasis w, see "Synth humanization") × manual gain; effective
+  attack = clamp(attack macro × max(w, 0) + manual attack) (as of 2026-12-06; the first version
+  used the strong/weak quavers of each group). Moving a slider keeps the manual edits; dragging in the roll
   keeps the sliders. Only "As written" clears both.
 - **Notes between steps** (triplet middles, 16ths) go through the same warp. Their gain,
   attack and length are interpolated linearly between the two steps around them, by position.
@@ -1671,7 +1691,8 @@ adding a control needs no migration.
 - **The roll** draws each step as a trapezoid in its column: from the effective start to the
   end of its length, its height the effective gain, and its leading edge steep or slanted by its
   attack (a sharper attack than the sample's own shows as a spike at the front). Bar and group
-  lines in the background, strong steps marked. The handles are the left edge (start), right edge
+  lines in the background, emphasized steps marked by weight (the downbeat's fill and number
+  strongest, the secondary beat's lighter; beat lines darker than the lilt's group lines). The handles are the left edge (start), right edge
   (length), top (gain) and top-left corner (attack). They're pointer-draggable with touch-sized
   hit areas, and keyboard-adjustable with the selected step's values also shown as numbers.
   Changes re-render once they settle (400 ms, as sliders do now).
@@ -1713,10 +1734,11 @@ adding a control needs no migration.
 
 **As built (2026-12-06): calls made where the spec left room**
 
-- **Back-compat by construction:** without steps, the renderer runs exactly the old path (the
-  lilt-only warp, the strong/weak accent, attack at the strong onsets, off-grid notes untouched),
-  so existing profiles render byte-identically with the same keys (the old unit tests pass
-  unchanged). With steps but no start offsets, the warp is still `liltWarp`. With offsets, it's
+- **Back-compat by construction:** without steps, the renderer runs the macros-only path (the
+  lilt-only warp, accent and attack by beat emphasis, off-grid notes untouched). Profiles that are
+  fully as written still render byte-identically with no humanize key. (Before the 2026-12-06 beat
+  emphasis this path was exactly the old renderer; with emphasis, steps-free profiles with nonzero
+  accent or attack sound different, as intended, under new `he` keys.) With steps but no start offsets, the warp is still `liltWarp`. With offsets, it's
   `stepWarp`: the lilt warp plus each step's offset, interpolated by position between steps, with
   knots at every grid point and group edge. Where the bar pattern can't hold (a short bar next to
   an odd one), the knots are kept strictly increasing (at least a tenth of the nominal time).

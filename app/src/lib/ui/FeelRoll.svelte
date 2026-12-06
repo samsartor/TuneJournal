@@ -20,6 +20,7 @@
 	let {
 		steps,
 		group,
+		beat,
 		selected,
 		range,
 		onselect,
@@ -28,6 +29,8 @@
 		/** The bar's steps as they play (`composeSteps`). */
 		steps: EffectiveStep[];
 		group: number;
+		/** Quavers per main beat (beat lines are drawn darker). */
+		beat: number;
 		selected: number;
 		/** The start offsets step `i` can take with its neighbours where they are. */
 		range: (i: number) => [number, number];
@@ -228,11 +231,12 @@
 		onpointerup={release}
 		onpointercancel={release}
 	>
-		<!-- Quaver columns, group and bar lines, strong steps marked. -->
+		<!-- Quaver columns, beat and bar lines; emphasized steps marked by their weight. -->
 		{#each lines as q (q)}
 			<line
 				class="grid"
 				class:group={q % group === 0}
+				class:beat={q % beat === 0}
 				class:bar={q === 0 || q === n}
 				x1={x(q)}
 				x2={x(q)}
@@ -244,7 +248,8 @@
 		{#each lines.slice(0, n) as i (i)}
 			<text
 				class="num"
-				class:strong={i % group === 0}
+				class:downbeat={steps[i]?.weight === 1}
+				class:beat={(steps[i]?.weight ?? 0) > 0 && steps[i]?.weight !== 1}
 				class:on={i === selected}
 				x={x(i + 0.5)}
 				y={HEIGHT - 6}>{i + 1}</text
@@ -254,7 +259,7 @@
 		{#each steps as s, i (i)}
 			<polygon
 				class="step"
-				class:strong={s.strong}
+				style:--emphasis={Math.max(0, s.weight)}
 				class:selected={i === selected}
 				points={shapes[i].points}
 				data-testid="feel-step"
@@ -262,6 +267,7 @@
 				data-end={s.end.toFixed(3)}
 				data-gain={s.gain.toFixed(3)}
 				data-attack={Math.round(s.attack)}
+				data-weight={s.weight.toFixed(3)}
 			/>
 		{/each}
 		{#if sel}
@@ -300,7 +306,8 @@
 				onclick={() => onselect((selected + n - 1) % n)}>‹</button
 			>
 			<span class="which"
-				>Step {selected + 1} of {n}{#if sel.strong}&nbsp;· strong{/if}</span
+				>Step {selected + 1} of {n}{#if sel.weight === 1}&nbsp;· downbeat{:else if sel.weight > 0}&nbsp;·
+					beat{/if}</span
 			>
 			<button
 				type="button"
@@ -373,9 +380,15 @@
 		stroke-width: 1;
 	}
 
+	/* The lilt's groups faintly, the main beats more. */
 	.grid.group {
 		stroke: var(--color-muted);
-		stroke-opacity: 0.35;
+		stroke-opacity: 0.25;
+	}
+
+	.grid.beat {
+		stroke: var(--color-muted);
+		stroke-opacity: 0.55;
 	}
 
 	.grid.bar {
@@ -396,8 +409,13 @@
 		text-anchor: middle;
 	}
 
-	.num.strong {
-		font-weight: 700;
+	.num.downbeat {
+		font-weight: 800;
+		fill: var(--color-text);
+	}
+
+	.num.beat {
+		font-weight: 600;
 		fill: var(--color-text);
 	}
 
@@ -405,16 +423,13 @@
 		fill: var(--color-accent);
 	}
 
+	/* Emphasized steps are filled more deeply: the downbeat most, the secondary beat less. */
 	.step {
 		fill: var(--color-accent);
-		fill-opacity: 0.35;
+		fill-opacity: calc(0.35 + 0.25 * var(--emphasis, 0));
 		stroke: var(--color-accent);
 		stroke-width: 1.5;
 		stroke-linejoin: round;
-	}
-
-	.step.strong {
-		fill-opacity: 0.55;
 	}
 
 	.step.selected {

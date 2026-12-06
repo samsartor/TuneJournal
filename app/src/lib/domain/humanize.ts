@@ -1,15 +1,18 @@
 // "Humanized" synthesized playback (PLAN.md §14 "Synth humanization"): the pure half. Folk tunes
-// aren't played evenly as written. Notes on the strong quavers are a little longer (lilt), louder
-// (accent) and sharper (attack) than the ones between. This module works on abcjs' flat note events
+// aren't played evenly as written. The first quaver of each pair (or three) is a little longer
+// (lilt), and the main beats louder (accent) and sharper (attack) than the quavers between. This
+// module works on abcjs' flat note events
 // (start and duration in whole notes, volume as MIDI velocity) and on the rendered samples; the
 // browser half (audio/synth.ts) applies it. Which settings apply to a tune comes from its tag
 // playback profile (domain/playback.ts).
 //
-// The grid is the quaver. Quavers are grouped in twos in simple meters (reels, hornpipes, polkas:
-// 2/2, 4/4, 2/4, 3/4, 3/2) and in threes in compound ones (jigs, slip jigs, slides: 6/8, 9/8,
-// 12/8). Counting from 1 in each bar, the strong positions are 1 mod 2 or 1 mod 3 (1, 3, 5, 7 in a
-// reel; 1, 4 in a jig). Accent and attack always go on those; a negative amount de-emphasises them,
-// which makes the quavers between relatively stronger (an old-time feel).
+// The grid is the quaver. For the lilt, quavers are grouped in twos in simple meters (reels,
+// hornpipes, polkas: 2/2, 4/4, 2/4, 3/4, 3/2) and in threes in compound ones (jigs, slip jigs,
+// slides: 6/8, 9/8, 12/8). Accent and attack follow the bar's main beats instead (since
+// 2026-12-06, `emphasisWeights`): the downbeat most, the beat at the middle of the bar (or, in
+// three, the other beats) a little less, the quavers off the beats a little below average. A
+// negative amount de-emphasises the beats, which makes the quavers between relatively stronger
+// (an old-time feel).
 //
 // On top of those three macros, a profile can carry per-step edits (PLAN.md §14 "Feel view"): for
 // each quaver of a bar, a start offset, a length, a gain and an attack, stored as deltas on what
@@ -32,9 +35,9 @@ export interface Humanize {
 	 * 1 is even; below 1 the strong quaver is the short one. From MIN_LILT to MAX_LILT.
 	 */
 	lilt: number;
-	/** −100 to 100. The strong quavers louder, the others softer: 100 = 1.5× and 0.5× the velocity. */
+	/** −100 to 100. The main beats louder, the quavers between softer: 100 = 1.5× on the downbeat. */
 	accent: number;
-	/** −100 to 100. The strong notes' attack sharpened: 100 = 3× the level at the onset, easing to 1×. */
+	/** −100 to 100. The main beats' attack sharpened: 100 = 3× the level at the downbeat's onset. */
 	attack: number;
 	/** Per-step edits on top of the macros; absent when no step has been edited. */
 	steps?: FeelSteps;
@@ -70,11 +73,11 @@ export function liltNotch(ratio: number): number {
 	return best;
 }
 
-/** Accent at 100: strong notes ×1.5 velocity. */
+/** Accent at 100: the downbeat ×1.5 velocity (k in 1 + k·w). */
 const MAX_ACCENT = 0.5;
 /** Attack at 100: ×3 at the onset; at −100, a fade in from silence. */
 const MAX_ATTACK_BOOST = 2;
-/** How long the attack shaping lasts after each strong onset. */
+/** How long the attack shaping lasts after each onset. */
 export const ATTACK_SECONDS = 0.05;
 
 /** Times closer than this (in whole notes) are the same: abcjs rounds starts to 1e-6. */
@@ -111,13 +114,14 @@ export function isHumanizeOff(h: Humanize): boolean {
 
 /**
  * The audio cache key part for these settings: none when off, so plain renderings keep the keys
- * they had before humanization existed. `hr` (the lilt as a ratio) sets these apart from the
- * keys of the first version (`h20,20,15`, a −100–100 lilt and no grace-note handling).
+ * they had before humanization existed. `he` (accent and attack by beat emphasis, 2026-12-06) sets
+ * these apart from `hr` (accent on every group's first quaver) and the first version's `h20,20,15`
+ * (a −100–100 lilt and no grace-note handling), whose renderings sound different.
  */
 export function humanizeKey(h: Humanize): string | undefined {
 	if (isHumanizeOff(h)) return undefined;
 	const steps = h.steps ? `;f${stepsHash(h.steps)}` : '';
-	return `hr${roundLilt(h.lilt)},${h.accent},${h.attack}${steps}`;
+	return `he${roundLilt(h.lilt)},${h.accent},${h.attack}${steps}`;
 }
 
 const trimNumber = (n: number) => String(Number(n.toFixed(2)));
@@ -136,6 +140,11 @@ export interface Grid {
 	group: number;
 	/** A full bar. */
 	measure: number;
+	/**
+	 * Quavers per main beat, for accent and attack: the meter's own beat (a crotchet in x/4, a
+	 * minim in x/2, a dotted crotchet in compound meters).
+	 */
+	beat: number;
 }
 
 export function meterGrid(meter: Meter | undefined): Grid | undefined {
@@ -145,9 +154,9 @@ export function meterGrid(meter: Meter | undefined): Grid | undefined {
 	if (!(Number.isInteger(num) && num > 0)) return undefined;
 	const measure = num / den;
 	// Simple meters in crotchets or minims: quaver pairs.
-	if (den === 4 || den === 2) return { unit: 1 / 8, group: 2, measure };
+	if (den === 4 || den === 2) return { unit: 1 / 8, group: 2, measure, beat: 8 / den };
 	// Compound meters in quavers: groups of three.
-	if (den === 8 && num % 3 === 0) return { unit: 1 / 8, group: 3, measure };
+	if (den === 8 && num % 3 === 0) return { unit: 1 / 8, group: 3, measure, beat: 3 };
 	return undefined;
 }
 
@@ -400,10 +409,50 @@ export function remapSteps(steps: FeelSteps | undefined, group: number, n: numbe
 	});
 }
 
-/** The accent's velocity factors: strong ×(1 + k), the others ×(1 − k/(group − 1)). */
-export function accentGains(accent: number, group: number): { strong: number; weak: number } {
+/** The secondary beat's emphasis, against the downbeat's 1. */
+export const SECONDARY = 0.7;
+/** The least velocity factor the accent gives (a safety floor; the weights stay well above it). */
+const MIN_ACCENT_GAIN = 0.1;
+
+/** The main beat in quavers for a group size, when the meter's own isn't known: x/4 or x/8. */
+export const defaultBeat = (group: number) => (group === 3 ? 3 : 2);
+
+/**
+ * How much accent and attack each step of a bar gets (PLAN.md §14, 2026-12-06), from its main
+ * beats (`beat` quavers each). The downbeat has 1. With an even number of beats, the one at the
+ * middle of the bar has SECONDARY and the others 0 (4/4: quavers 1 and 5; 6/8: 1 and 4; 2/4: 1
+ * and 3; 12/8: 1 and 7); with an odd number, every other beat has SECONDARY (3/4, 9/8, 3/2); with
+ * one, only the downbeat. In x/2 the crotchets between the minim beats count as beats with 0 too,
+ * so 2/2 is weighted like 4/4. The rest share one negative weight, so the weights sum to 0 and
+ * the level stays about the same.
+ */
+export function emphasisWeights(group: number, n: number, beat = defaultBeat(group)): number[] {
+	const w = new Array<number>(n).fill(0);
+	const beats = Math.max(1, Math.floor(n / beat));
+	const neutral = new Set<number>();
+	for (let b = 0; b < beats; b++) neutral.add(b * beat);
+	// Crotchets inside a longer (minim) beat stay neutral.
+	if (group === 2 && beat > 2) for (let i = 0; i < n; i += 2) neutral.add(i);
+	w[0] = 1;
+	if (beats > 1) {
+		if (beats % 2 === 0) w[(beats / 2) * beat] = SECONDARY;
+		else for (let b = 1; b < beats; b++) w[b * beat] = SECONDARY;
+	}
+	const rest = w.map((_, i) => i).filter((i) => !neutral.has(i));
+	const positive = w.reduce((a, b) => a + b, 0);
+	for (const i of rest) w[i] = -positive / rest.length;
+	return w;
+}
+
+/** The accent's velocity factor for a step of weight `w`: 1 + k·w, k = accent/100 × MAX_ACCENT. */
+export function accentGain(accent: number, w: number): number {
 	const k = (Math.max(-100, Math.min(100, accent)) / 100) * MAX_ACCENT;
-	return { strong: 1 + k, weak: 1 - k / (group - 1) };
+	return Math.max(MIN_ACCENT_GAIN, 1 + k * w);
+}
+
+/** The attack macro's amount for a step of weight `w`: the attack × max(w, 0). */
+export function emphasisAttack(attack: number, w: number): number {
+	return Math.max(-100, Math.min(100, attack)) * Math.max(w, 0);
 }
 
 /**
@@ -423,8 +472,8 @@ export function liltStarts(group: number, n: number, lilt: number): number[] {
 
 /** One step of a bar as it plays: the macros' result with the manual edits on top. */
 export interface EffectiveStep {
-	/** Strong (the first of its group). */
-	strong: boolean;
+	/** Its emphasis (`emphasisWeights`): 1 on the downbeat, SECONDARY on the next, below 0 off beats. */
+	weight: number;
 	/** Where the lilt alone puts it, in quavers from the bar's start. */
 	liltStart: number;
 	/** Where it starts: the lilt's start plus the offset, kept MIN_STEP_GAP from its neighbours. */
@@ -434,9 +483,9 @@ export interface EffectiveStep {
 	/** Where its note stops sounding: start + length × (next − start). */
 	end: number;
 	length: number;
-	/** Velocity factor: the accent's × the manual gain. */
+	/** Velocity factor: the accent's (1 + k·weight) × the manual gain. */
 	gain: number;
-	/** −100 to 100: the attack macro on strong steps (0 on others) plus the manual attack. */
+	/** −100 to 100: the attack macro × max(weight, 0), plus the manual attack. */
 	attack: number;
 	/** The manual edits it's made with (after remapping to this meter). */
 	manual: Step;
@@ -445,24 +494,32 @@ export interface EffectiveStep {
 }
 
 /**
- * The effective steps of a bar of `n` quavers in groups of `group`: the one place the macros and
- * the manual steps compose, for the renderer and for drawing the roll. effective start = lilt
- * start + offset; effective gain = accent gain × manual gain; effective attack = clamp(attack
- * macro on strong steps, 0 on others, + manual attack). Starts are kept MIN_STEP_GAP apart,
- * across the bar line too (the first step is never moved for that).
+ * The effective steps of a bar of `n` quavers in groups of `group` (main beats of `beat`
+ * quavers): the one place the macros and the manual steps compose, for the renderer and for
+ * drawing the roll. effective start = lilt start + offset; effective gain = accent gain
+ * (1 + k·w) × manual gain; effective attack = clamp(attack × max(w, 0) + manual attack). Starts
+ * are kept MIN_STEP_GAP apart, across the bar line too (the first step is never moved for that).
  */
-export function composeSteps(h: Humanize, group: number, n: number): EffectiveStep[] {
+export function composeSteps(
+	h: Humanize,
+	group: number,
+	n: number,
+	beat = defaultBeat(group)
+): EffectiveStep[] {
 	const manual = remapSteps(h.steps, group, n);
 	const lilt = liltStarts(group, n, h.lilt);
-	const gains = accentGains(h.accent, group);
+	const weights = emphasisWeights(group, n, beat);
 	const starts = gapStarts(lilt.map((k, i) => k + manual[i].offset));
 	return manual.map((m, i) => {
-		const strong = i % group === 0;
+		const weight = weights[i];
 		const start = starts[i];
 		const next = i + 1 < n ? starts[i + 1] : starts[0] + n;
-		const macro = { gain: strong ? gains.strong : gains.weak, attack: strong ? h.attack : 0 };
+		const macro = {
+			gain: accentGain(h.accent, weight),
+			attack: emphasisAttack(h.attack, weight)
+		};
 		return {
-			strong,
+			weight,
 			liltStart: lilt[i],
 			start,
 			next,
@@ -558,7 +615,7 @@ export function stepWarp(
 ): (t: number) => number {
 	const n = stepCount(grid);
 	const lilt = liltWarp(groups, grid, settings.lilt);
-	const steps = composeSteps(settings, grid.group, n);
+	const steps = composeSteps(settings, grid.group, n, grid.beat);
 	// The offsets as they play (after keeping the gaps), in whole notes.
 	const offsets = steps.map((s) => (s.start - s.liltStart) * grid.unit);
 	if (offsets.every((o) => o === 0) || groups.length === 0) return lilt;
@@ -604,7 +661,10 @@ export function stepWarp(
 /** The least a stretch of music is squeezed to (keeping the warp strictly increasing). */
 const MIN_SLOPE = 0.1;
 
-/** Where a note starts on the grid: the strong position, another quaver, or off the grid. */
+/**
+ * Where a note starts in its lilt group: its first quaver ('strong'), another quaver, or off the
+ * grid. (Accent and attack go by `emphasisWeights` instead, since 2026-12-06.)
+ */
 export type Stress = 'strong' | 'weak' | 'off';
 
 export function stressAt(groups: readonly Group[], grid: Grid, t: number) {
@@ -656,8 +716,8 @@ interface NoteFeel {
  * the warp, in whole notes, sorted, without duplicates). Changes nothing when the settings are
  * off or the meter isn't one we know.
  *
- * Without steps, it's the macros alone, as before the Feel view: the strong and weak quavers'
- * accent, off-grid notes left alone, and the attack at the strong onsets. With steps, notes
+ * Without steps, it's the macros alone: each quaver's accent and attack by its emphasis weight,
+ * off-grid notes left alone, and the attack only at onsets with some. With steps, notes
  * between steps (triplet middles, 16ths) take gain, attack and length interpolated linearly
  * between the steps around them, and every onset is listed (those with no attack only end the
  * shaping of the one before).
@@ -681,7 +741,7 @@ export function humanizeNotes(input: HumanizeInput): Onset[] {
 		? stepWarp(groups, grid, settings, input.total)
 		: liltWarp(groups, grid, settings.lilt);
 	const warped = stepped || clampLilt(settings.lilt) !== 1;
-	const gains = accentGains(settings.accent, grid.group);
+	const weights = emphasisWeights(grid.group, n, grid.beat);
 	const accented = settings.accent !== 0;
 
 	/** The feel at a (nominal) time, or undefined where the macros alone leave a note alone. */
@@ -691,10 +751,10 @@ export function humanizeNotes(input: HumanizeInput): Onset[] {
 		const { i, f, onGrid } = patternAt(g, grid, t);
 		if (!stepped) {
 			if (!onGrid) return undefined;
-			const strong = mod(i, grid.group) === 0;
+			const w = weights[mod(i, n)];
 			return {
-				gain: strong ? gains.strong : gains.weak,
-				attack: strong ? settings.attack : 0,
+				gain: accentGain(settings.accent, w),
+				attack: emphasisAttack(settings.attack, w),
 				length: 1
 			};
 		}

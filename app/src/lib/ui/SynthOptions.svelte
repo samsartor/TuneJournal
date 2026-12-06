@@ -1,6 +1,7 @@
 <!--
 	The Feel view's playback settings (PLAN.md §6.6, §14 "Feel view"): instrument, times through the
-	tune, chord accompaniment, and the feel macros (lilt, accent and attack on the strong quavers).
+	tune, chord accompaniment, and the feel macros (the lilt of each quaver pair or three, and
+	accent and attack on the bar's main beats).
 	Every movement is reported at once (`settled` false while a slider moves, true on release), so
 	the piano roll follows the sliders live; the draft store re-renders once they settle.
 -->
@@ -40,7 +41,7 @@
 		{
 			field: 'lilt',
 			label: 'Lilt',
-			hint: 'The strong quaver against each of the others: 1.5:1 makes it half as long again. Below Even, the reverse.',
+			hint: 'The first quaver of each pair (or three) against the others: 1.5:1 makes it half as long again. Below Even, the reverse.',
 			text: formatLilt,
 			toSlider: liltNotch,
 			fromSlider: (p) => LILT_NOTCHES[p] ?? 1,
@@ -51,7 +52,7 @@
 		{
 			field: 'accent',
 			label: 'Accent',
-			hint: 'The strong quavers louder, the others softer. Below 0, the reverse.',
+			hint: 'The main beats louder (the downbeat most), the quavers between softer. Below 0, the reverse.',
 			text: (v) => (v === 0 ? 'Off' : signed(v)),
 			toSlider: (v) => v,
 			fromSlider: (p) => p,
@@ -62,7 +63,7 @@
 		{
 			field: 'attack',
 			label: 'Attack',
-			hint: 'The strong notes start sharper (or softer, below 0).',
+			hint: 'The main beats start sharper (or softer, below 0), the downbeat most.',
 			text: (v) => (v === 0 ? 'Off' : signed(v)),
 			toSlider: (v) => v,
 			fromSlider: (p) => p,
@@ -111,8 +112,8 @@
 			<span class="label" id="{uid}-humanize">Feel</span>
 		</div>
 		<p class="muted hint">
-			On the strong quavers: 1, 3, 5, 7 of a reel’s bar, 1 and 4 of a jig’s. The steps below build
-			on these.
+			Accent and attack go on the downbeat and, a little less, the middle of the bar: quavers 1 and
+			5 of a reel’s bar, 1 and 4 of a jig’s (in three, every beat). The steps below build on these.
 		</p>
 		{#each AMOUNTS as amount (amount.field)}
 			{@const value = settings[amount.field]}

@@ -62,7 +62,7 @@
 	const grid = $derived(meterGrid(meter));
 	const n = $derived(grid ? stepCount(grid) : 0);
 	const group = $derived((grid?.group ?? 2) as 2 | 3);
-	const steps = $derived(settings && grid ? composeSteps(settings, group, n) : []);
+	const steps = $derived(settings && grid ? composeSteps(settings, group, n, grid.beat) : []);
 	const madeFor = $derived(
 		settings?.steps && grid && isRemapped(settings.steps, group, n)
 			? meterText(stepsMeter(settings.steps))
@@ -193,6 +193,7 @@
 					<FeelRoll
 						{steps}
 						group={grid.group}
+						beat={grid.beat}
 						{selected}
 						range={(i) => offsetRange(settings, group, n, i)}
 						onselect={(i) => (selected = i)}

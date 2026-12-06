@@ -17,6 +17,8 @@ const player = (page: Page) => page.getByTestId('player');
 const clip = (page: Page, name: string | RegExp) => page.getByRole('listitem', { name });
 const renders = async (page: Page) => Number(await player(page).getAttribute('data-renders'));
 const options = (view: Locator) => view.getByRole('group', { name: 'Playback settings' });
+/** A step's drawn (effective) gain. */
+const gainOf = async (step: Locator) => Number(await step.getAttribute('data-gain'));
 
 /** The synth renderings in the audio cache (OPFS), by cache key. */
 async function cachedRenderings(page: Page): Promise<string[]> {
@@ -87,9 +89,15 @@ test('the Feel view: steps on top of the sliders, a draft, the discard prompt, s
 	await expect(view.getByTestId('feel-meter')).toHaveText('4/4');
 	const steps = view.getByTestId('feel-step');
 	await expect(steps).toHaveCount(8);
-	// The Reel's accent (+30): the weak quavers at ×0.85.
+	// Emphasis by beat: the downbeat and the middle of the bar (quavers 1 and 5) are marked, the
+	// off-beat quavers a little below average. The Reel's accent (+30): quaver 2 at ×(1 − 0.15 ×
+	// 0.425).
+	await expect(steps.nth(0)).toHaveAttribute('data-weight', '1.000');
+	await expect(steps.nth(4)).toHaveAttribute('data-weight', '0.700');
+	await expect(steps.nth(2)).toHaveAttribute('data-weight', '0.000');
 	const second = steps.nth(1);
-	await expect(second).toHaveAttribute('data-gain', '0.850');
+	const off = 1 - 0.15 * 0.425;
+	expect(await gainOf(second)).toBeCloseTo(off, 2);
 
 	// The second step's gain, from the keyboard: four steps up is ×1.2 on top of the accent.
 	await view.getByRole('button', { name: 'Next step' }).click();
@@ -99,7 +107,7 @@ test('the Feel view: steps on top of the sliders, a draft, the discard prompt, s
 	await gain.focus();
 	for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowUp');
 	await expect(step.getByLabel('Gain')).toHaveValue('1.2');
-	await expect(second).toHaveAttribute('data-gain', '1.020');
+	await expect.poll(() => gainOf(second)).toBeCloseTo(off * 1.2, 2);
 	await expect(view.getByTestId('feel-source')).toContainText('edited');
 	// It re-renders the loaded tune once it settles, in memory only (never into the cache).
 	await expect.poll(() => renders(page), { timeout: 15_000 }).toBeGreaterThan(before);
@@ -108,7 +116,7 @@ test('the Feel view: steps on top of the sliders, a draft, the discard prompt, s
 	// A slider is a baseline the steps build on: the roll draws the new result, and the step's
 	// own delta stays as it was.
 	await options(view).getByLabel('Accent').fill('60');
-	await expect(second).toHaveAttribute('data-gain', '0.840');
+	await expect.poll(() => gainOf(second)).toBeCloseTo((1 - 0.3 * 0.425) * 1.2, 2);
 	await expect(step.getByLabel('Gain')).toHaveValue('1.2');
 	await expect(options(view).getByLabel('Accent')).toHaveValue('60');
 
@@ -159,7 +167,7 @@ test('the Feel view: steps on top of the sliders, a draft, the discard prompt, s
 	// Saved: a saved draft is cached like any rendering.
 	await expect
 		.poll(() => cachedRenderings(page), { timeout: 15_000 })
-		.toContainEqual(expect.stringMatching(/:hr1,60,10;f[0-9a-f]{8}@1\.00$/));
+		.toContainEqual(expect.stringMatching(/:he1,60,10;f[0-9a-f]{8}@1\.00$/));
 
 	// Now another piece loads without asking.
 	await clip(page, 'other-take').getByRole('button', { name: 'Play other-take' }).click();
@@ -219,9 +227,11 @@ test('a jig profile’s roll is in 6/8, and its steps can be edited from the num
 	const jig = page.getByRole('dialog', { name: 'Jig profile' });
 	await expect(jig.getByTestId('feel-meter')).toHaveText('6/8');
 	await expect(jig.getByTestId('feel-step')).toHaveCount(6);
-	// Its strong steps carry the attack macro (+10); the others none.
+	// The downbeat carries the attack macro (+10), quaver 4 (the middle of the bar) 0.7 of it,
+	// the off-beat quavers none.
 	await expect(jig.getByTestId('feel-step').nth(0)).toHaveAttribute('data-attack', '10');
 	await expect(jig.getByTestId('feel-step').nth(1)).toHaveAttribute('data-attack', '0');
+	await expect(jig.getByTestId('feel-step').nth(3)).toHaveAttribute('data-attack', '7');
 	// The number fields edit the selected step from the keyboard too.
 	const attack = jig.getByRole('group', { name: 'Step 1' }).getByLabel('Attack');
 	await attack.fill('25');

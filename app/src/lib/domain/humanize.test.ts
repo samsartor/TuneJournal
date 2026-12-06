@@ -4,6 +4,9 @@ import {
 	HUMANIZE_OFF,
 	LILT_NOTCHES,
 	MIN_STEP_GAP,
+	SECONDARY,
+	accentGain,
+	emphasisWeights,
 	NEUTRAL_STEP,
 	beatGroups,
 	composeSteps,
@@ -63,9 +66,14 @@ describe('beat grid', () => {
 			[3, 4],
 			[3, 2]
 		])
-			expect(meterGrid({ num, den })).toEqual({ unit: E, group: 2, measure: num / den });
+			expect(meterGrid({ num, den })).toEqual({
+				unit: E,
+				group: 2,
+				measure: num / den,
+				beat: 8 / den
+			});
 		for (const num of [6, 9, 12, 3])
-			expect(meterGrid({ num, den: 8 })).toEqual({ unit: E, group: 3, measure: num / 8 });
+			expect(meterGrid({ num, den: 8 })).toEqual({ unit: E, group: 3, measure: num / 8, beat: 3 });
 	});
 
 	it('leaves meters it doesn’t know alone', () => {
@@ -255,24 +263,26 @@ describe('humanizing notes', () => {
 		expect(tracks).toEqual([reelTrack()]);
 	});
 
-	it('scales velocities up on strong quavers and down on the rest, keeping the level', () => {
+	it('scales velocities by beat emphasis: the downbeat most, the middle of the bar less', () => {
 		const tracks = [reelTrack()];
 		humanizeNotes(input(tracks, { accent: 40 }));
 		const v = tracks[0].filter((n) => n.cmd === 'note' && !n.style).map((n) => n.volume);
-		expect(v).toEqual([108, 108, 72, 108, 72, 108, 72, 108, 72]);
+		// The pickup crotchet (beat 4, neutral), then a bar: 1 ×1.2, 5 ×1.14, 3 and 7 neutral, the
+		// off-beat quavers ×(1 − 0.2 × 0.425).
+		expect(v).toEqual([90, 108, 82, 90, 82, 103, 82, 90, 82]);
 		// Grace notes are left alone.
 		expect(tracks[0].at(-1)?.volume).toBe(60);
 		// Negative: the reverse.
 		const neg = [reelTrack()];
 		humanizeNotes(input(neg, { accent: -40 }));
 		expect(neg[0][2].volume).toBe(72);
-		expect(neg[0][3].volume).toBe(108);
-		// In a jig, two weak quavers for each strong one.
+		expect(neg[0][3].volume).toBe(98);
+		// In a jig: 1 and 4 up, the rest a little down.
 		const jig: NoteEvent[][] = [
-			[0, 1, 2].map((i) => ({ cmd: 'note', start: i * E, duration: E, volume: 90 }))
+			[0, 1, 2, 3].map((i) => ({ cmd: 'note', start: i * E, duration: E, volume: 90 }))
 		];
 		humanizeNotes({ ...input(jig, { accent: 40 }, 6, 8), barStarts: [0], total: 6 / 8 });
-		expect(jig[0].map((n) => n.volume)).toEqual([108, 81, 81]);
+		expect(jig[0].map((n) => n.volume)).toEqual([108, 82, 82, 103]);
 	});
 
 	it('clamps velocities to 1–127', () => {
@@ -305,16 +315,20 @@ describe('humanizing notes', () => {
 		expect(melody[1]).toMatchObject({ start: 0, duration: 0.25 });
 	});
 
-	it('returns the strong onsets, after the lilt, for the attack', () => {
+	it('returns the emphasized onsets, after the lilt, with the attack scaled by emphasis', () => {
 		const tracks = [reelTrack()];
 		expect(humanizeNotes(input(tracks, { lilt: 1.4, accent: 0 }))).toEqual([]);
+		// Quaver 1 of the bar (at 1/4) gets it all, quaver 5 (at 3/4) 0.7 of it; the rest none.
 		const onsets = humanizeNotes(input([reelTrack()], { lilt: 1.4, attack: 30 }));
-		const strong = [0, 0.25, 0.5, 0.75, 1];
-		expect(onsets).toEqual(strong.map((t) => ({ at: t, amount: 30 })));
-		// A negative attack still shapes the strong onsets (fading them in), never the others.
-		expect(humanizeNotes(input([reelTrack()], { attack: -30 }))).toEqual(
-			strong.map((t) => ({ at: t, amount: -30 }))
-		);
+		expect(onsets).toEqual([
+			{ at: 0.25, amount: 30 },
+			{ at: 0.75, amount: 21 }
+		]);
+		// A negative attack still shapes the emphasized onsets (fading them in), never the others.
+		expect(humanizeNotes(input([reelTrack()], { attack: -30 }))).toEqual([
+			{ at: 0.25, amount: -30 },
+			{ at: 0.75, amount: -21 }
+		]);
 	});
 });
 
@@ -382,9 +396,9 @@ describe('settings', () => {
 
 	it('keys renderings only when it changes something', () => {
 		expect(humanizeKey(HUMANIZE_OFF)).toBeUndefined();
-		expect(humanizeKey({ lilt: 1.5, accent: -20, attack: 0 })).toBe('hr1.5,-20,0');
-		expect(humanizeKey({ lilt: 1, accent: 30, attack: 10 })).toBe('hr1,30,10');
-		expect(humanizeKey({ lilt: 1 / 1.5, accent: 0, attack: 0 })).toBe('hr0.667,0,0');
+		expect(humanizeKey({ lilt: 1.5, accent: -20, attack: 0 })).toBe('he1.5,-20,0');
+		expect(humanizeKey({ lilt: 1, accent: 30, attack: 10 })).toBe('he1,30,10');
+		expect(humanizeKey({ lilt: 1 / 1.5, accent: 0, attack: 0 })).toBe('he0.667,0,0');
 	});
 });
 
@@ -406,14 +420,16 @@ describe('steps: composing with the macros', () => {
 		expect(lilt[1]).toBeCloseTo(4 / 3, 9);
 		expect(eff[1].start).toBeCloseTo(4 / 3 + 0.1, 9);
 		expect(eff[3].start).toBeCloseTo(2 + 4 / 3, 9);
-		// Gain: the accent's (weak: ×0.8) × the manual gain.
-		expect(eff[1].gain).toBeCloseTo(0.8 * 1.5, 9);
+		// Gain: the accent's (an off-beat quaver: 1 − 0.2 × 0.425) × the manual gain.
+		expect(eff[1].gain).toBeCloseTo((1 - 0.2 * 0.425) * 1.5, 9);
 		expect(eff[0].gain).toBeCloseTo(1.2, 9);
-		// Attack: the macro on strong steps only, plus the manual, clamped.
+		expect(eff[4].gain).toBeCloseTo(1 + 0.2 * SECONDARY, 9);
+		// Attack: the macro × the emphasis (quaver 3 is a neutral beat), plus the manual, clamped.
 		expect(eff[0].attack).toBe(50);
 		expect(eff[1].attack).toBe(20);
-		expect(eff[2].attack).toBe(-50);
+		expect(eff[2].attack).toBe(-100);
 		expect(eff[3].attack).toBe(0);
+		expect(eff[4].attack).toBeCloseTo(50 * SECONDARY, 9);
 		// Length 1: sounds up to the next step.
 		expect(eff[1].end).toBeCloseTo(eff[2].start, 9);
 	});
@@ -614,12 +630,103 @@ describe('steps: remapping and storage', () => {
 	it('keys steps by a hash, only when there are any', () => {
 		const steps = reelSteps({ 1: { offset: 0.1 } });
 		const key = humanizeKey({ lilt: 1, accent: 30, attack: 10, steps });
-		expect(key).toMatch(/^hr1,30,10;f[0-9a-f]{8}$/);
-		expect(humanizeKey({ lilt: 1, accent: 0, attack: 0, steps })).toMatch(/^hr1,0,0;f/);
+		expect(key).toMatch(/^he1,30,10;f[0-9a-f]{8}$/);
+		expect(humanizeKey({ lilt: 1, accent: 0, attack: 0, steps })).toMatch(/^he1,0,0;f/);
 		expect(
 			humanizeKey({ lilt: 1, accent: 30, attack: 10, steps: reelSteps({ 1: { offset: 0.2 } }) })
 		).not.toBe(key);
 		expect(isHumanizeOff({ ...HUMANIZE_OFF, steps })).toBe(false);
-		expect(humanizeKey({ lilt: 1, accent: 30, attack: 10 })).toBe('hr1,30,10');
+		expect(humanizeKey({ lilt: 1, accent: 30, attack: 10 })).toBe('he1,30,10');
+	});
+});
+
+describe('beat emphasis', () => {
+	/** The weights of a meter's bar, rounded for comparing. */
+	const weights = (num: number, den: number) => {
+		const g = grid(num, den);
+		return emphasisWeights(g.group, Math.round(g.measure / g.unit), g.beat).map(
+			(w) => Math.round(w * 1000) / 1000 || 0
+		);
+	};
+	const S = SECONDARY;
+
+	it('puts the downbeat first and the middle of the bar second, in even numbers of beats', () => {
+		// 4/4 and 2/2: quavers 1 and 5; 3 and 7 are neutral; the off-beats share the rest.
+		const off = -(1 + S) / 4;
+		expect(weights(4, 4)).toEqual(
+			[1, off, 0, off, S, off, 0, off].map((w) => Math.round(w * 1000) / 1000)
+		);
+		expect(weights(2, 2)).toEqual(weights(4, 4));
+		// 2/4: 1 and 3.
+		expect(weights(2, 4)).toEqual(
+			[1, -(1 + S) / 2, S, -(1 + S) / 2].map((w) => Math.round(w * 1000) / 1000)
+		);
+		// 6/8: 1 and 4.
+		const j = Math.round((-(1 + S) / 4) * 1000) / 1000;
+		expect(weights(6, 8)).toEqual([1, j, j, S, j, j]);
+		// 12/8: 1 and 7; 4 and 10 neutral.
+		const w12 = weights(12, 8);
+		expect([w12[0], w12[3], w12[6], w12[9]]).toEqual([1, 0, S, 0]);
+		expect(w12[1]).toBeCloseTo(-(1 + S) / 8, 2);
+	});
+
+	it('gives every other beat the secondary weight in odd numbers of beats', () => {
+		// 3/4: 1, 3, 5.
+		const w34 = weights(3, 4);
+		expect([w34[0], w34[2], w34[4]]).toEqual([1, S, S]);
+		expect(w34[1]).toBeCloseTo(-(1 + 2 * S) / 3, 3);
+		// 9/8: 1, 4, 7.
+		const w98 = weights(9, 8);
+		expect([w98[0], w98[3], w98[6]]).toEqual([1, S, S]);
+		expect(w98[1]).toBeCloseTo(-(1 + 2 * S) / 6, 3);
+		// 3/2: minim beats 1, 5, 9; the crotchets between them neutral.
+		const w32 = weights(3, 2);
+		expect([w32[0], w32[4], w32[8], w32[2], w32[6], w32[10]]).toEqual([1, S, S, 0, 0, 0]);
+		// One beat (3/8): only the downbeat.
+		expect(weights(3, 8)).toEqual([1, -0.5, -0.5]);
+	});
+
+	it('sums to 0, so the level stays about the same', () => {
+		for (const [num, den] of [
+			[4, 4],
+			[2, 4],
+			[3, 4],
+			[6, 8],
+			[9, 8],
+			[12, 8],
+			[3, 2]
+		]) {
+			const g = grid(num, den);
+			const w = emphasisWeights(g.group, Math.round(g.measure / g.unit), g.beat);
+			expect(w.reduce((a, b) => a + b, 0)).toBeCloseTo(0, 9);
+		}
+	});
+
+	it('counts a pickup from the end of the bar', () => {
+		// A crotchet pickup in a reel ("D2|") is beat 4 (neutral); quaver 7 of a jig bar ("AB|", 2
+		// quavers) is the off-beat before the downbeat.
+		const tracks: NoteEvent[][] = [
+			[
+				{ cmd: 'note', start: 0, duration: E, volume: 90 },
+				{ cmd: 'note', start: E, duration: E, volume: 90 },
+				{ cmd: 'note', start: 2 * E, duration: E, volume: 90 }
+			]
+		];
+		humanizeNotes({
+			tracks,
+			meter: { num: 6, den: 8 },
+			barStarts: [0, 2 * E],
+			total: 2 * E + 6 / 8,
+			copies: 1,
+			settings: settings({ accent: 40 })
+		});
+		// Quavers 5 and 6 of the bar (off-beats), then its downbeat.
+		expect(tracks[0].map((n) => n.volume)).toEqual([82, 82, 108]);
+	});
+
+	it('never takes a velocity to nothing', () => {
+		for (const w of [-0.85, -0.8, -0.425]) expect(accentGain(100, w)).toBeGreaterThan(0.5);
+		expect(accentGain(-100, 1)).toBe(0.5);
+		expect(accentGain(100, -10)).toBeGreaterThan(0);
 	});
 });

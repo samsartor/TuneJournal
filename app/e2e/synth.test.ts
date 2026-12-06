@@ -341,7 +341,7 @@ test('a recording can only override its instrument; times through come from its 
 	await instrument.selectOption('flute');
 	await expect
 		.poll(() => cachedRenderings(page), { timeout: 15_000 })
-		.toContainEqual(expect.stringMatching(/:flute:melody:hr1,30,10@1\.00$/));
+		.toContainEqual(expect.stringMatching(/:flute:melody:he1,30,10@1\.00$/));
 
 	// Notation, with the playing note highlighted.
 	await edit.getByRole('button', { name: 'Show notation' }).click();
@@ -519,7 +519,7 @@ test('profiles: tags, order, and a profile’s feel changes how a tagged tune re
 	await expect(bar).toHaveAttribute('data-playing', 'true', { timeout: 20_000 });
 	await bar.getByRole('button', { name: 'Pause' }).click();
 	// Tagged Reel by thesession: the Reel profile's feel, keyed by its settings.
-	const reelKey = /:melody:hr1,30,10@1\.00$/;
+	const reelKey = /:melody:he1,30,10@1\.00$/;
 	await expect.poll(() => cachedRenderings(page)).toContainEqual(expect.stringMatching(reelKey));
 
 	const section = await synthSettings(page, info);
@@ -556,7 +556,7 @@ test('profiles: tags, order, and a profile’s feel changes how a tagged tune re
 	await lilt.fill((await lilt.getAttribute('max')) as string);
 	await expect(options(reel).locator('output').first()).toHaveText('2:1');
 	await reel.getByRole('button', { name: 'Save' }).click();
-	const lilted = /:melody:hr2,0,0@1\.00$/;
+	const lilted = /:melody:he2,0,0@1\.00$/;
 	await expect
 		.poll(() => cachedRenderings(page), { timeout: 15_000 })
 		.toContainEqual(expect.stringMatching(lilted));
@@ -569,7 +569,7 @@ test('profiles: tags, order, and a profile’s feel changes how a tagged tune re
 	await options(reel).getByLabel('Lilt').fill('0');
 	await expect(options(reel).locator('output').first()).toHaveText('1:2');
 	await reel.getByRole('button', { name: 'Save' }).click();
-	const reversed = /:melody:hr0\.5,0,0@1\.00$/;
+	const reversed = /:melody:he0\.5,0,0@1\.00$/;
 	await expect
 		.poll(() => cachedRenderings(page), { timeout: 15_000 })
 		.toContainEqual(expect.stringMatching(reversed));
@@ -594,7 +594,7 @@ test('profiles: tags, order, and a profile’s feel changes how a tagged tune re
 	await edit.getByRole('button', { name: 'Done' }).click();
 	await expect
 		.poll(() => cachedRenderings(page), { timeout: 15_000 })
-		.toContainEqual(expect.stringMatching(/:melody:hr1\.5,-20,0@1\.00$/));
+		.toContainEqual(expect.stringMatching(/:melody:he1\.5,-20,0@1\.00$/));
 
 	// Reordered, Reel before Old Time, it plays as a Reel again.
 	const again = await synthSettings(page, info);
