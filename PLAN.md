@@ -981,6 +981,13 @@ Post-M6 notes:
   at 90% from the service worker's cache; a control run with that cache deleted fails); offline
   with nothing cached, the link opens thesession.org.
 
+**Post-M6: the Feel view** (decisions in §14 "Feel view")
+- [ ] Per-step feel model (start offset, length, gain, attack) composed with the lilt/accent/
+      attack macros, interpolated between steps, remapped across meters; stored in profiles
+- [ ] Feel view from the player bar: settings, macros and the piano-roll editor; a temporary
+      per-piece draft with a discard prompt; Save to any tag, a new tag, or Default
+- [ ] Settings lists profiles with Edit opening the same view; mobile player bar on two rows
+
 **M7: Backend (as needed)**
 - [ ] Self-hosted sync server; migrate the doc off the public relay
 - [ ] yt-dlp extraction → asset store → offline YouTube clips with waveform
@@ -1575,6 +1582,87 @@ Post-M6 notes:
   buttons on the selected profile rather than dragging chips: chips wrap, and buttons work the
   same with touch and keyboard. Undo is the toast's, for removal only; there's no undo history
   for slider edits.
+
+**Decided for the Feel view (2026-12-06)**
+
+The lilt, accent and attack sliders grow into a **Feel view**: an editor for how each quaver of
+a bar is played, opened from the player. It's for experimenting, so expect the controls to
+change. Keep the model easy to extend: every field is optional and normalized with a default, so
+adding a control needs no migration.
+
+- **The grid stays the quaver,** one bar of it: 8 steps in a reel bar (4/4), 6 in a jig (6/8),
+  9 in a slip jig, 4 in a polka (2/4), 6 in a waltz (3/4) and so on (`meterGrid`). Meters we don't
+  humanize (5/8, 7/8, x/16) show the view without the roll, with a note that the meter isn't
+  supported. Changing the grid to crotchets later should stay possible.
+- **Each step** has four manual controls, stored as deltas on top of the macros (below):
+  - **start offset**, in quavers (−0.5 to +0.5), with neighbouring starts kept at least 0.2
+    quaver apart. Every step can move, including the downbeat. The starts are knots of one
+    piecewise-linear, monotonic time warp that repeats every bar and is continuous across bar
+    lines. It replaces `liltWarp` and works with the same groups (pickups counted from the bar's
+    end, short bars). Nothing moves before 0.
+  - **length**, as a fraction of the time to the next step's start (0.2 to 1.5; 1 plays as
+    today). This is articulation: it changes how long the note sounds and doesn't move the next
+    step. A note covering several steps takes the length of the step its end falls in.
+  - **gain**, a velocity multiplier (0 to 2; the vertical axis).
+  - **attack**, −100 to +100, the same envelope as today's attack (`shapeAttack`), but applied
+    at each step's onsets with that step's own amount, not only the strong ones.
+- **The macro sliders compose with manual edits.** Lilt, accent and attack stay as sliders with
+  today's meanings and ranges, and the manual steps sit on top of what they produce:
+  effective start = lilt warp of the nominal start + offset; effective gain = accent's
+  strong/weak gain × manual gain; effective attack = clamp(the attack macro on strong steps,
+  0 on others, + manual attack). Moving a slider keeps the manual edits; dragging in the roll
+  keeps the sliders. Only "As written" clears both.
+- **Notes between steps** (triplet middles, 16ths) go through the same warp. Their gain,
+  attack and length are interpolated linearly between the two steps around them, by position.
+  This is a first try, to be judged by ear. Grace notes keep today's rule: the main note gets
+  the stress of the graces' written position, and the graces keep abcjs' velocity.
+- **Storage:** `PlaybackProfileSettings` keeps `lilt`, `accent` and `attack` (the macros) and gains
+  an optional `steps` field: `{ group: 2 | 3, n: number, s: [offset, length, gain, attack][] }`.
+  It's stored as one value (last writer wins), and it's absent when no step has been edited, so
+  existing profiles and older clients are unaffected and there's no schema bump. Normalizing clamps
+  every number and drops malformed entries. The cache key's humanize part adds `;f{hash}` of the
+  normalized steps when there are any.
+- **Remapping to another meter:** steps stored for the meter they were made on (`group`, `n`)
+  apply to a bar of the same group size by tiling group-wise: the target's group *g*, position *p*
+  takes the source's group *g mod groups*, position *p*. Across group sizes (a reel profile on a
+  jig), position 0 takes the source's position 0, and every other position takes the source's
+  last position in the group. The macros don't need remapping. The view shows "Made for 4/4" when
+  it's remapping. The first edit in the roll stores the steps for the current meter.
+- **The roll** draws each step as a trapezoid in its column: from the effective start to the
+  end of its length, its height the effective gain, and its leading edge steep or slanted by its
+  attack (a sharper attack than the sample's own shows as a spike at the front). Bar and group
+  lines in the background, strong steps marked. The handles are the left edge (start), right edge
+  (length), top (gain) and top-left corner (attack). They're pointer-draggable with touch-sized
+  hit areas, and keyboard-adjustable with the selected step's values also shown as numbers.
+  Changes re-render once they settle (400 ms, as sliders do now).
+- **The draft:** opening the view from the player starts a draft of the full playback settings
+  for the playing piece: instrument, times through, chords, macros and steps. It starts from the
+  piece's resolved profile, with the recording's instrument override if it has one. Edits apply
+  to that piece's synth playback at once, and are temporary. The view's header names the source
+  profile ("From Reel" and "edited" when the draft differs). The draft lasts until a
+  *different piece* is loaded in the player. Loading another piece while the draft differs from
+  its source asks "Discard feel changes?" (Discard / Keep editing, where Keep editing cancels the
+  load). Shuffle's own dealing goes through the same check. Drafts render in memory and aren't
+  written to the OPFS audio cache, so experiments don't fill it.
+- **Saving** (from "Save to…"): any tag, picked with the same tag search as a piece's tags
+  (including typing a new one), or Default. Saving writes every setting in the draft to that
+  profile. A tag without a profile gets one, placed just before the profile the piece uses now,
+  so it takes effect for this piece. A new tag that the piece doesn't have is added to the piece.
+  Afterwards the draft counts as saved (no discard prompt) until it's edited again. "Reset"
+  returns the draft to the source profile; "As written" sets the macros to as written and
+  clears the steps.
+- **Instrument** in the Feel view is temporary like everything else. The recording's
+  instrument override is still changed only in its Edit dialog.
+- **Settings:** the Synthesized playback section lists the profiles in priority order, with
+  ‹ › to reorder, × to remove (with Undo), an add-a-tag search, and an **Edit** button on each
+  (and on Default). Edit opens the same Feel view on that profile, with Save and Cancel instead
+  of "Save to…". With no tune to play, it doesn't play anything, and the roll uses the meter the
+  profile's steps were made for, otherwise its tag's tune type (`TUNE_TYPES`), otherwise 4/4.
+  The old inline `SynthOptions` form goes away. The recording dialog's "Playback: Reel profile"
+  link opens that profile's Edit.
+- **Player bar:** a **Feel** button for synth clips. On mobile the bar gets a second row for
+  time, loop, speed and Feel, so the title has its own row. The view is a full-screen sheet on
+  mobile and a dialog on desktop.
 
 **Decided for seeded Shuffle (2026-10-23)**
 
