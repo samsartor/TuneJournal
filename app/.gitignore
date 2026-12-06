@@ -7,6 +7,9 @@ node_modules
 .wrangler
 /.svelte-kit
 /build
+# The e2e preview-mode build (BUILD_OUT_SUFFIX).
+/.svelte-kit-*
+/build-*
 
 # OS
 .DS_Store

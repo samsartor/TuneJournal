@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { defineConfig } from '@playwright/test';
-import { PORT, SYNC_PORT } from './e2e/ports';
+import { PORT, PREVIEW2_PORT, PREVIEW_PORT, SYNC_PORT } from './e2e/ports';
 
 // Use Playwright's own Chromium when it's installed, else the system one.
 const SYSTEM_CHROMIUM = '/usr/sbin/chromium';
@@ -54,6 +54,28 @@ export default defineConfig({
 			port: PORT,
 			reuseExistingServer: false,
 			timeout: 180_000
+		},
+		{
+			// The same app built as a PR preview (src/lib/build.ts), for e2e/preview.test.ts. It
+			// builds into its own directories, so it can run alongside the build above.
+			command: `npm run build && npm run preview -- --port ${PREVIEW_PORT} --strictPort`,
+			env: {
+				PUBLIC_SYNC_URL: SYNC_URL,
+				PUBLIC_PREVIEW_BRANCH: 'e2e-preview',
+				BUILD_OUT_SUFFIX: '-preview'
+			},
+			port: PREVIEW_PORT,
+			reuseExistingServer: false,
+			timeout: 180_000
+		},
+		{
+			// That preview build again, on a second origin (e2e/static-server.ts). It reads the files
+			// per request, so it can start before the build above has written them; tests wait for
+			// every server, so the build is done by the time they run.
+			command: `node e2e/static-server.ts build-preview ${PREVIEW2_PORT}`,
+			port: PREVIEW2_PORT,
+			reuseExistingServer: false,
+			timeout: 30_000
 		}
 	]
 });

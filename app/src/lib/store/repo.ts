@@ -101,7 +101,8 @@ export function browserStorage(): KeyValueStore | undefined {
 	}
 }
 
-function readStoredUrl(): string | null {
+/** The library this device opens, if it has one. */
+export function readStoredUrl(): string | null {
 	try {
 		return localStorage.getItem(LIBRARY_URL_KEY);
 	} catch {
@@ -140,7 +141,7 @@ export function setActiveLibraryUrl(url: string, replaced?: string) {
 }
 
 /** Runs migrations and replays changes a previous session journaled but may not have saved. */
-async function prepare(handle: DocHandle<Library>) {
+export async function prepare(handle: DocHandle<Library>) {
 	const key = journalKey(handle.documentId);
 	const unsaved = readJournal(browserStorage(), key);
 	if (unsaved) {
@@ -187,13 +188,20 @@ export async function openLibrary(): Promise<DocHandle<Library>> {
 		// with a fresh library, since that would orphan the user's data.
 		handle = await repo.find<Library>(stored);
 	} else {
-		handle = repo.create<Library>(emptyLibrary());
-		// Persist before remembering the URL, so a crash can't leave it pointing at nothing.
-		await repo.flush([handle.documentId]);
-		storeUrl(handle.url);
+		handle = await createLibrary();
 	}
 
 	await prepare(handle);
+	return handle;
+}
+
+/** Creates an empty library and makes it the one this device opens. */
+export async function createLibrary(): Promise<DocHandle<Library>> {
+	const repo = getRepo();
+	const handle = repo.create<Library>(emptyLibrary());
+	// Persist before remembering the URL, so a crash can't leave it pointing at nothing.
+	await repo.flush([handle.documentId]);
+	storeUrl(handle.url);
 	return handle;
 }
 
@@ -216,25 +224,35 @@ const FIND_FAILURE_MESSAGE: Record<FindFailure, string> = {
 
 export interface FindOptions {
 	signal?: AbortSignal;
+	/** The repo to look in: this device's (`getRepo()`) unless given. */
+	repo?: Repo;
 	/** Give up after this long. */
 	timeoutMs?: number;
 	/** Once the relay has said it doesn't have the doc, wait this much longer for it to appear. */
 	unavailableGraceMs?: number;
 }
 
-/** Whether the relay is connected, i.e. it has introduced itself as a peer. */
-export const relayConnected = () => getRepo().peers.length > 0;
+/**
+ * Finds a library by URL, from local storage or the relay, for linking this device to it, and
+ * prepares it (journal replay and migrations), so it's ready to show and edit. Rejects with a
+ * `FindLibraryError` saying why if it doesn't turn up, or an `AbortError` if cancelled.
+ */
+export async function findLibrary(url: string, options?: FindOptions): Promise<DocHandle<Library>> {
+	const handle = await locateLibrary(url, options);
+	await prepare(handle);
+	return handle;
+}
 
 /**
- * Finds a library by URL, from local storage or the relay, for linking this device to it. Rejects
- * with a `FindLibraryError` saying why if it doesn't turn up, or an `AbortError` if cancelled.
+ * Like `findLibrary`, but leaves the doc exactly as found: nothing is replayed or migrated, so
+ * nothing is written to it. Preview builds copy from such a handle, found in a repo of their own
+ * (store/preview.ts).
  */
-export async function findLibrary(
+export async function locateLibrary(
 	url: string,
-	{ signal, timeoutMs = 20_000, unavailableGraceMs = 5_000 }: FindOptions = {}
+	{ signal, repo = getRepo(), timeoutMs = 20_000, unavailableGraceMs = 5_000 }: FindOptions = {}
 ): Promise<DocHandle<Library>> {
 	if (!isValidAutomergeUrl(url)) throw new FindLibraryError('not-a-library');
-	const repo = getRepo();
 	// Don't use `repo.find`: it gives up as soon as the relay says it doesn't have the doc, while
 	// the other device may be about to upload it. The handle turns ready whenever the doc arrives.
 	const { handle } = repo.findWithProgress<Library>(url);
@@ -256,7 +274,7 @@ export async function findLibrary(
 			if (!navigator.onLine && (handle.state === 'unavailable' || now - started > 2_000)) {
 				return finish(new FindLibraryError('offline'));
 			}
-			const connected = relayConnected();
+			const connected = repo.peers.length > 0;
 			if (connected && unavailableSince && now - unavailableSince > unavailableGraceMs) {
 				return finish(new FindLibraryError('unavailable'));
 			}
@@ -276,6 +294,5 @@ export async function findLibrary(
 	if (typeof pieces !== 'object' || pieces === null) {
 		throw new FindLibraryError('not-a-library');
 	}
-	await prepare(handle);
 	return handle;
 }

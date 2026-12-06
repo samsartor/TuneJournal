@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import type { ResolvedPathname } from '$app/types';
+	import { preview } from '#lib/build.ts';
 	import { library, type ImportResult } from '#lib/store/library.svelte.ts';
 	import { previousLibraryUrls } from '#lib/store/repo.ts';
 	import { theSession } from '#lib/store/thesession.svelte.ts';
@@ -10,6 +11,7 @@
 	import { audioFiles } from '#lib/store/audio.svelte.ts';
 	import { oembed } from '#lib/store/oembed.svelte.ts';
 	import DriveSettings from '#lib/ui/DriveSettings.svelte';
+	import LibraryError from '#lib/ui/LibraryError.svelte';
 	import SyncIndicator from '#lib/ui/SyncIndicator.svelte';
 	import { page } from '$app/state';
 	import PlaybackProfiles from '#lib/ui/PlaybackProfiles.svelte';
@@ -98,6 +100,15 @@
 		return new Date().toISOString().slice(0, 10);
 	}
 
+	/**
+	 * The start of an export's file name. A preview's says so, with its branch, so a sandbox backup
+	 * isn't mistaken for one of the real library.
+	 */
+	const exportName = () =>
+		preview
+			? `tunejournal-preview-${preview.branch.replace(/[^\w.-]+/g, '-')}-${stamp()}`
+			: `tunejournal-${stamp()}`;
+
 	function download(data: BlobPart, type: string, name: string) {
 		const url = URL.createObjectURL(new Blob([data], { type }));
 		const a = document.createElement('a');
@@ -111,12 +122,12 @@
 		download(
 			library.exportBinary() as Uint8Array<ArrayBuffer>,
 			'application/octet-stream',
-			`tunejournal-${stamp()}.automerge`
+			`${exportName()}.automerge`
 		);
 	}
 
 	function exportJson() {
-		download(library.exportJson(), 'application/json', `tunejournal-${stamp()}.json`);
+		download(library.exportJson(), 'application/json', `${exportName()}.json`);
 	}
 
 	async function copyUrl() {
@@ -172,6 +183,8 @@
 				your library, so keep it private.
 			</p>
 			<p><a class="btn-link" href={resolve('/link-device')}>Link a device</a></p>
+		{:else if library.status === 'error'}
+			<LibraryError />
 		{:else}
 			<p class="muted">Loading library…</p>
 		{/if}

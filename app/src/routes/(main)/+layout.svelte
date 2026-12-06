@@ -38,8 +38,8 @@
 		.shell {
 			display: grid;
 			grid-template-columns: minmax(22rem, 28rem) 1fr;
-			/* The player bar sits below, outside the two scrolling panes. */
-			height: calc(100dvh - var(--player-h));
+			/* The player bar sits below, and a preview's banner above, outside the scrolling panes. */
+			height: calc(100dvh - var(--player-h) - var(--banner-h));
 		}
 
 		.list,

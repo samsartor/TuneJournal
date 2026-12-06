@@ -8,6 +8,7 @@
 	import type { PieceId, Skill } from '#lib/domain/types.ts';
 	import { library } from '#lib/store/library.svelte.ts';
 	import KindBadge from './KindBadge.svelte';
+	import LibraryError from './LibraryError.svelte';
 	import Menu from './Menu.svelte';
 	import Recordings from './Recordings.svelte';
 	import Related from './Related.svelte';
@@ -93,7 +94,11 @@
 		{/if}
 	</nav>
 
-	{#if library.status !== 'ready'}
+	{#if library.status === 'error'}
+		<!-- On a phone the list pane, which shows the error otherwise, is hidden here. -->
+		<div class="library-error"><LibraryError /></div>
+		<p class="muted library-error-wide">Couldn’t open the library.</p>
+	{:else if library.status !== 'ready'}
 		<p class="muted">Loading…</p>
 	{:else if !piece}
 		<h1>Not found</h1>
@@ -406,9 +411,22 @@
 		border-bottom: 1px solid var(--color-border);
 	}
 
+	.library-error-wide {
+		display: none;
+	}
+
 	@media (min-width: 52rem) {
 		.detail {
 			padding: var(--space-4);
+		}
+
+		/* The list pane beside it shows the error, with its buttons. */
+		.library-error {
+			display: none;
+		}
+
+		.library-error-wide {
+			display: block;
 		}
 
 		.back {

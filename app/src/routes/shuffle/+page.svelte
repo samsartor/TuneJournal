@@ -28,6 +28,7 @@
 	import type { PieceId, Skill } from '#lib/domain/types.ts';
 	import { library } from '#lib/store/library.svelte.ts';
 	import KindBadge from '#lib/ui/KindBadge.svelte';
+	import LibraryError from '#lib/ui/LibraryError.svelte';
 	import ShufflePlayer from '#lib/ui/ShufflePlayer.svelte';
 	import ShuffleSettings from '#lib/ui/ShuffleSettings.svelte';
 	import SkillSlider from '#lib/ui/SkillSlider.svelte';
@@ -215,7 +216,7 @@
 	</header>
 
 	{#if library.status === 'error'}
-		<div class="empty"><p>Couldn’t open the library: {String(library.error)}</p></div>
+		<div class="empty"><LibraryError /></div>
 	{:else if !index || !settings || !order}
 		<div class="empty"><p class="muted">Loading library…</p></div>
 	{:else if piece}
@@ -314,7 +315,7 @@
 		display: grid;
 		grid-template-rows: auto 1fr auto;
 		grid-template-columns: minmax(0, 1fr);
-		min-height: 100dvh;
+		min-height: calc(100dvh - var(--banner-h));
 		max-width: 40rem;
 		margin: 0 auto;
 	}
