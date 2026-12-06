@@ -548,7 +548,7 @@ Results of the M0 spike (2026-10-22, see §7.1 for evidence) and the planned app
 | Source | Client-side? | Approach | Backend needed for |
 |---|---|---|---|
 | **thesession.org** | ✅ **confirmed**. All four endpoints send `ACAO: *` and were fetched from a page in headless Chromium | Client: `src/lib/integrations/thesession.ts` (fixtures + tests). Search `/tunes/search?q=` (honours `perpage`, results carry no aliases or settings). Details `/tunes/{id}` (type, aliases, `recordings` count, settings with `key` such as `Edorian` plus the ABC body). `/tunes/{id}/sets` is paged at a fixed 10 and ignores `perpage`; its entries are *settings*, so the tune id has to be parsed from the URL, and keys there are abbreviated (`Edor`). `/tunes/{id}/recordings` returns everything (197 for Cooley's) plus `recorded_with` counts. Cache in IndexedDB with a TTL, debounce search, throttle. A chosen setting's ABC also plays synthesized in the app (§6.6), rendered in the browser by abcjs with self-hosted samples. | Nothing |
-| **Google Drive** | ✅ CORS **confirmed** (the preflight for `files/{id}?alt=media` and for multipart upload allows `authorization` and reflects the origin). End-to-end is **pending manual test** (needs credentials) | Google Identity Services token client + Picker API, `drive.file` scope. That scope is non-sensitive, so the app needs no Google verification and sees only files the user picks or the app creates. Download with `files.get?alt=media` + bearer token → blob → OPFS cache. Upload with multipart into an app-created `TuneJournal/` folder. Spike: `/spike/drive`; setup steps in `spikes/README.md`. Config comes from `PUBLIC_GOOGLE_{CLIENT_ID,API_KEY,APP_ID}`. | Nothing. Tokens are short-lived, so a re-auth prompt is acceptable. |
+| **Google Drive** | ✅ CORS **confirmed** (the preflight for `files/{id}?alt=media` and for multipart upload allows `authorization` and reflects the origin). End-to-end is **pending manual test** (needs credentials) | Google Identity Services token client + Picker API, `drive.file` scope. That scope is non-sensitive, so the app needs no Google verification and sees only files the user picks or the app creates. Download with `files.get?alt=media` + bearer token → blob → OPFS cache. Upload with multipart into an app-created `TuneJournal/` folder. Spike: `/spike/drive`; setup steps in `spikes/README.md`. Config comes from `PUBLIC_GOOGLE_{CLIENT_ID,API_KEY,APP_ID}`, which default to TuneJournal's own project (`src/env.ts`). | Nothing. Tokens are short-lived, so a re-auth prompt is acceptable. |
 | **Pixel Recorder** | ❌ API. ✅ the Share Target path works end-to-end in desktop Chromium; the Android share sheet is **pending manual test** | The only API is the unofficial cookie-based web API used by `google-recorder-cli`, which needs headless Chrome to refresh cookies. That's fragile and server-only. **v1 path:** the Recorder app's *Share* button sends the audio file to our PWA through the **Web Share Target API** (Android, installed PWA). Alternatively, the user saves to Drive and picks it there. The manifest `share_target` POSTs multipart to `/share-target` (M0's spike used `/spike/share-target`, which is still accepted). The service worker stores the files in the audio cache (OPFS, falling back to IndexedDB where `createWritable` is missing in the SW) with an inbox entry, and 303-redirects to the "Shared recording" page `/shared`. Text and URL shares are kept too. | Optional later: a proxy using `google-recorder-cli` on the VPS for browsing and bulk import |
 | **YouTube** | ✅ **confirmed** for playback and oEmbed | IFrame player with clip start/end, our own loop (seek back to `start` on `end`), and `setPlaybackRate` with any 0.05 step (measured: 0.85 requested → media clock 0.87×). `youtube.com/oembed?format=json` reflects the request `Origin` in `ACAO`, so it works from the browser. noembed.com (`ACAO: *`) is the fallback. No offline playback. | `yt-dlp` → audio file → asset storage, for offline use and waveform trimming |
 | **Spotify** | Link only. oEmbed ✅ **confirmed** (`ACAO: *`) | Open the URL. Title and thumbnail come from `open.spotify.com/oembed?url=` (also `iframe_url` for an optional embed). noembed doesn't support Spotify. Full playback would need Premium and the Web Playback SDK, so it's out of scope. | — |
@@ -825,7 +825,7 @@ M4 notes:
   section), `AddRecording` (import panel), `ClipDialog` (details and overrides), `TrimEditor`
   (reusable, emits `{start, end}`) in `TrimDialog`, `ProviderIcon`, `PiecePicker`, and
   `ui/recordings.ts` (the add/backup/remove flows). Routes: `/shared`. Settings shows recordings
-  storage, "Remove downloaded recordings" and, when configured, Google Drive connect/disconnect.
+  storage, "Remove downloaded recordings" and Google Drive connect/disconnect.
 - wavesurfer.js (`^8.0.3`) and its regions plugin are dynamic imports in `TrimEditor`, so they're
   a separate chunk loaded only when trimming a file. The YouTube IFrame API and Google's scripts
   load on first use.
@@ -934,12 +934,13 @@ M6 notes:
       The panes are now positioned (and contain overscroll).
 - [x] Google Drive can be set up at runtime: Settings → Google Drive takes the client ID, API key
       and project number, saved on the device only, overriding the build's `PUBLIC_GOOGLE_*`.
+      (Later removed: the production values are now built-in defaults, see §14.)
 - Tests: unit tests for the dedupe, menu placement, effective key/first notes, `relinkClip`,
-  `openLinkOf`, the clip-level setting autofill and the Drive config helpers; `e2e/fixes.test.ts`
+  `openLinkOf` and the clip-level setting autofill; `e2e/fixes.test.ts`
   covers each item (repeated sets, the error page, menus in the viewport, slider width in all
   three views, changing a thesession tune and setting, correcting a link, Open link / Download
-  file, the trim transport in Trim and Split, no overscroll with and without the player, runtime
-  Drive setup with a stubbed Google). The user's real library was imported in a scratch
+  file, the trim transport in Trim and Split, no overscroll with and without the player, Drive
+  working out of the box with a stubbed Google). The user's real library was imported in a scratch
   Playwright run that opened every piece and dealt Shuffle cards with no errors.
 
 **Post-M6: synthesized playback of thesession settings** (the user's top priority; decisions in
@@ -1202,13 +1203,12 @@ Post-M6 notes:
   Settings; there's no automatic eviction yet.
 - **Upload flow:** the file goes into the cache first, then the doc gets the Source and Clip, and
   its duration is measured from the file. If Drive is connected on this device, it's backed up in
-  the background; otherwise the clip shows "Not backed up" and its menu offers "Back up to Drive"
-  (when Drive is configured). On a device without the bytes, an unbacked upload says "On another
+  the background; otherwise the clip shows "Not backed up" and its menu offers "Back up to Drive".
+  On a device without the bytes, an unbacked upload says "On another
   device".
 - **Drive auth:** GIS token client with `drive.file`. Tokens (about an hour) are kept in
   `sessionStorage`; "connected" is remembered in `localStorage`, so later token requests skip the
-  consent screen. `DriveClient` retries once with a fresh token on a 401. Drive UI is hidden when
-  any `PUBLIC_GOOGLE_*` value is empty.
+  consent screen. `DriveClient` retries once with a fresh token on a 401.
 - **Player:** one global player in the root layout, so playback continues across pages. Loop is
   ours on both adapters (seek back to the start at the end; without loop, stop at the end). The
   speed is remembered per device as the default; the range is 25–200% (YouTube's, and Firefox
@@ -1343,13 +1343,12 @@ Post-M6 notes:
   else the source's http(s) URL. A local-only upload offers Download file (from the audio cache).
 - **Menus** use `position: fixed` with measured placement (`ui/menu.ts`, unit-tested), not the
   Popover API, which would also work but adds nothing here.
-- **Google Drive settings** are stored in `localStorage` (`tunejournal.gdrive.config`), field by
-  field over the build's `PUBLIC_GOOGLE_*` values; blank fields fall back to the build's.
-  Changing the client ID forgets the old connection (its tokens belong to the other client).
-  "Test connection" gets a token and lists the app's folder, which checks the client ID, the
-  origin and the Drive API; the API key and project number are only used by the Picker, so they're
-  checked when a file is picked. The form warns about likely typos (client ID suffix, a non-numeric
-  project number) without blocking.
+- **Google Drive settings** are TuneJournal's own Google Cloud project, built in as defaults in
+  `src/env.ts`; non-blank `PUBLIC_GOOGLE_*` env vars override them (e.g. for a fork's project).
+  They're public identifiers: the key is restricted to the Picker API and our origins, the OAuth
+  client to its JavaScript origins, and the project has no billing. (This replaced an earlier
+  per-device override in Settings, saved in `localStorage` as `tunejournal.gdrive.config`; any
+  value left there is ignored.) Settings → Google Drive only connects or disconnects the device.
 - **Error page:** `src/hooks.client.ts` returns the thrown error's own message for unexpected
   errors (there's no server to hide details from); `+error.svelte` shows it, with "Back to list".
 

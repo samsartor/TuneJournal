@@ -77,14 +77,12 @@ class AudioFiles {
 	async #download(source: Source): Promise<Blob> {
 		const fileId = driveFileId(source);
 		let blob: Blob;
-		if (fileId && gdrive.configured) {
+		if (fileId) {
 			blob = await gdrive.download(fileId);
 		} else if (source.provider === 'url') {
 			const res = await fetch(source.url);
 			if (!res.ok) throw new Error(`Download failed: ${res.status}`);
 			blob = await res.blob();
-		} else if (fileId) {
-			throw new Error('Google Drive isn’t set up in this copy of the app.');
 		} else {
 			throw new NotOnThisDeviceError();
 		}

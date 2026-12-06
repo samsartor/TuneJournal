@@ -12,9 +12,8 @@
 	import { getFile, putFile } from '#lib/spike/file-store.ts';
 	import { resolve } from '$app/paths';
 
-	// Settings → Google Drive on this device, else the build's PUBLIC_GOOGLE_* values.
-	const configured = $derived(gdrive.configured);
-	const config = $derived(gdrive.config);
+	// The build's PUBLIC_GOOGLE_* values (src/env.ts), TuneJournal's own project by default.
+	const config = gdrive.config;
 
 	let token = $state<string>();
 	let expiresAt = $state(0);
@@ -44,7 +43,7 @@
 	const signIn = () =>
 		step('sign in', async () => {
 			await loadGoogle();
-			const t = await requestToken(config.clientId!, token ? '' : 'consent');
+			const t = await requestToken(config.clientId, token ? '' : 'consent');
 			token = t.token;
 			expiresAt = t.expiresAt;
 		});
@@ -54,8 +53,8 @@
 			if (!token) throw new Error('Sign in first');
 			const doc = await pickAudio({
 				token,
-				apiKey: config.apiKey!,
-				appId: config.appId!
+				apiKey: config.apiKey,
+				appId: config.appId
 			});
 			if (!doc) return note('picker cancelled');
 			picked = doc;
@@ -93,17 +92,9 @@
 
 <h1>Google Drive</h1>
 
-{#if !configured}
-	<p class="err">
-		Google Drive isn’t set up. Paste the client ID, API key and app ID in
-		<a href={resolve('/settings')}>Settings → Google Drive</a>, or put them in
-		<code>app/.env</code> (see <code>spikes/README.md</code>) and restart the dev server.
-	</p>
-{/if}
-
 <ol>
 	<li class="row">
-		<button disabled={!configured || busy} onclick={signIn}>Sign in (drive.file)</button>
+		<button disabled={busy} onclick={signIn}>Sign in (drive.file)</button>
 		{#if token}<span class="ok">token until {new Date(expiresAt).toLocaleTimeString()}</span>{/if}
 	</li>
 	<li class="row">
