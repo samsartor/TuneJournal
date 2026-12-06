@@ -1,10 +1,10 @@
 // Notation that follows a preview (PLAN.md §6.3): while a setting plays in the picker, its row
 // shows the couple of bars being played rather than the opening ones.
 //
-// The map comes from the same ABC and note sequence the synthesizer renders (abcjs' `setUpAudio`),
-// so it follows repeats, endings and every time through exactly as heard. Each note carries the
-// character position of its source in the ABC, which places it in a written measure (between two
-// bar lines). The measures in the order they're played are grouped into windows of about two
+// The map comes from the same ABC and sequence the synthesizer renders (abcjs' `synth.sequence`, as
+// `setUpAudio` flattens it), so it follows repeats, endings and every time through exactly as
+// heard. The first voice's notes and rests, each carrying the character position of its source in
+// the ABC, place each played measure (between two bar lines as played) in a written one. The measures in the order they're played are grouped into windows of about two
 // bars each, a pickup going with the bars after it, and a window's ABC is its measures' text,
 // drawn as a little tune of its own. Times are tune seconds at 100%, as the player reports them.
 
@@ -48,6 +48,24 @@ export interface ScoreMap {
 	windows: BarWindow[];
 	/** The measure each note is in. */
 	noteMeasures: number[];
+	/** The measures in the order they're played (see `playedMeasures`). */
+	played: PlayedBar[];
+	/**
+	 * `played` came from the played bar lines and matched the written ones, rests and every repeat
+	 * included. When they couldn't be matched it's only estimated from the notes (`playedBars`):
+	 * good enough to follow, not to mark bars and parts on a seek bar.
+	 */
+	measured: boolean;
+	/** A full bar's length, tune seconds at 100%. */
+	barSeconds: number;
+	/** The tune body's part fields (`P:A`, `[P:B]`): where each is and its label. */
+	partFields: PartField[];
+}
+
+/** A `P:` field in the tune body. */
+export interface PartField {
+	char: number;
+	label: string;
 }
 
 /** Which measure a character is in: the number of bar lines that end at or before it. */
@@ -162,14 +180,18 @@ export function closingBar(text: string): string {
 	return t === '' ? '|' : t;
 }
 
-/** A measure's notes: the text between its bar lines, minus line breaks, fields and comments. */
-function measureText(map: Pick<ScoreMap, 'abc' | 'bars' | 'bodyStart'>, measure: number): string {
+/** A measure's text: everything between its bar lines (see `clean`). */
+export function measureText(
+	map: Pick<ScoreMap, 'abc' | 'bars' | 'bodyStart'>,
+	measure: number
+): string {
 	const from = measure > 0 ? map.bars[measure - 1].endChar : map.bodyStart;
 	const to = measure < map.bars.length ? map.bars[measure].startChar : map.abc.length;
 	return map.abc.slice(from, to);
 }
 
-function clean(text: string): string {
+/** ABC text minus line breaks, field lines and comments. */
+export function clean(text: string): string {
 	return text
 		.replace(/%[^\n]*/g, '')
 		.replace(/(^|\n)\s*[A-Za-z]:[^\n]*/g, '$1')
@@ -246,12 +268,84 @@ function windowHeader(abc: string): { header: string; bodyStart: number } {
 	return { header: 'X:1\nK:C\n', bodyStart: 0 };
 }
 
-type Abcjs = Pick<typeof import('abcjs'), 'parseOnly'>;
+type Abcjs = Pick<typeof import('abcjs'), 'parseOnly'> & {
+	synth: { sequence(tune: TuneObject, options: object): unknown };
+};
 
-interface SequenceNote {
-	cmd: string;
+/** An element of one voice of abcjs' `synth.sequence` (repeats and endings already expanded). */
+export interface SequenceElement {
+	el_type: string;
+	duration?: number;
+	qpm?: number;
+	rest?: unknown;
+	pitches?: unknown[];
+	elem?: { startChar?: number };
+}
+
+/** A stretch of a voice between two bar lines as played, and the source of what's in it. */
+export interface PlayedSpan {
 	start: number;
-	startChar?: number;
+	end: number;
+	/** Where each note and rest in it starts in the ABC. */
+	chars: number[];
+}
+
+/**
+ * A voice of the sequence as played, in seconds (`wholeNote` to the whole note): its notes, and
+ * the stretches between its bar lines. Times as abcjs' flattener works them out (tempo changes
+ * included), so they're the rendering's.
+ */
+export function playedVoice(
+	voice: readonly SequenceElement[],
+	wholeNote: number
+): { notes: ScoreNote[]; spans: PlayedSpan[]; total: number } {
+	const notes: ScoreNote[] = [];
+	const spans: PlayedSpan[] = [];
+	let startingTempo: number | undefined;
+	let multiplier = 1;
+	let counter = 0; // millionths of a whole note, as abcjs counts
+	let span: PlayedSpan = { start: 0, end: 0, chars: [] };
+	const seconds = (t: number) => (t / 1e6) * wholeNote;
+	for (const el of voice) {
+		if (el.el_type === 'tempo') {
+			if (!startingTempo) startingTempo = el.qpm;
+			else multiplier = el.qpm ? startingTempo / el.qpm : 1;
+			continue;
+		}
+		const at = seconds(counter);
+		if (el.el_type === 'bar') {
+			span.end = at;
+			spans.push(span);
+			span = { start: at, end: at, chars: [] };
+		} else if (el.el_type === 'note' && el.elem?.startChar !== undefined) {
+			span.chars.push(el.elem.startChar);
+			if (!el.rest && el.pitches?.length) notes.push({ start: at, startChar: el.elem.startChar });
+		}
+		counter += Math.round((el.duration ?? 0) * multiplier * 1e6);
+	}
+	span.end = seconds(counter);
+	spans.push(span);
+	return { notes, spans, total: seconds(counter) };
+}
+
+/**
+ * The written measures in the order they're played, from the played bar lines: one entry per time
+ * a measure is played (a measure repeating itself too), starting where it does even if that's a
+ * rest. Undefined if the played and written bar lines don't line up (a span with notes from two
+ * written measures): better no bar marks than wrong ones.
+ */
+export function playedMeasures(
+	spans: readonly PlayedSpan[],
+	bars: readonly BarMark[]
+): PlayedBar[] | undefined {
+	const played: PlayedBar[] = [];
+	for (const span of spans) {
+		if (span.chars.length === 0 || span.end <= span.start) continue;
+		const measure = measureOf(bars, span.chars[0]);
+		if (span.chars.some((c) => measureOf(bars, c) !== measure)) return undefined;
+		played.push({ measure, start: span.start, end: span.end });
+	}
+	return played;
 }
 
 /**
@@ -262,25 +356,28 @@ export function scoreMap(abcjs: Abcjs, abc: string, wholeNote: number): ScoreMap
 	const [tune] = abcjs.parseOnly(abc) as TuneObject[];
 	if (!tune || tune.lines.length === 0) return undefined;
 	const bars: BarMark[] = [];
+	const partFields: PartField[] = [];
 	for (const line of tune.lines) {
 		const voice = line.staff?.[0]?.voices?.[0] ?? [];
-		for (const el of voice as { el_type: string; startChar: number; endChar: number }[]) {
+		for (const el of voice as {
+			el_type: string;
+			startChar: number;
+			endChar: number;
+			title?: string;
+		}[]) {
 			if (el.el_type === 'bar') bars.push({ startChar: el.startChar, endChar: el.endChar });
+			else if (el.el_type === 'part' && el.title?.trim())
+				partFields.push({ char: el.startChar, label: el.title.trim() });
 		}
 	}
-	const sequence = tune.setUpAudio({ chordsOff: true }) as unknown as {
-		tracks: SequenceNote[][];
-		totalDuration: number;
-	};
-	const track = sequence.tracks.find((t) => t.some((e) => e.cmd === 'note')) ?? [];
-	const notes = track
-		.filter((e) => e.cmd === 'note' && e.startChar !== undefined)
-		.map((e) => ({ start: e.start * wholeNote, startChar: e.startChar! }))
-		.sort((a, b) => a.start - b.start);
+	// The same voice as the bar lines above: the first of the first staff.
+	const voices = abcjs.synth.sequence(tune, { chordsOff: true }) as SequenceElement[][];
+	const { notes, spans, total } = playedVoice(voices[0] ?? [], wholeNote);
 	if (notes.length === 0) return undefined;
 	const meter = tune.getMeterFraction();
 	const barSeconds = ((meter.num ?? 4) / (meter.den ?? 4) || 1) * wholeNote;
-	const played = playedBars(notes, bars, sequence.totalDuration * wholeNote);
+	const measured = playedMeasures(spans, bars);
+	const played = measured ?? playedBars(notes, bars, total);
 	const { header, bodyStart } = windowHeader(abc);
 	return {
 		abc,
@@ -289,6 +386,10 @@ export function scoreMap(abcjs: Abcjs, abc: string, wholeNote: number): ScoreMap
 		notes,
 		bars,
 		windows: barWindows(played, barSeconds),
-		noteMeasures: notes.map((n) => measureOf(bars, n.startChar))
+		noteMeasures: notes.map((n) => measureOf(bars, n.startChar)),
+		played,
+		measured: measured !== undefined,
+		barSeconds,
+		partFields
 	};
 }

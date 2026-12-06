@@ -3,16 +3,25 @@
 // default for the next session; loop stays on until turned off.
 
 import type { Playback } from '#lib/domain/providers.ts';
-import { synthTarget } from '#lib/domain/synth.ts';
+import {
+	buildTuneAbc,
+	secondsPerWhole,
+	synthTarget,
+	type SynthOptions,
+	type SynthTarget
+} from '#lib/domain/synth.ts';
 import type { Clip, ClipId, Piece, PieceId, Source } from '#lib/domain/types.ts';
 import { audioFiles } from '#lib/store/audio.svelte.ts';
 import { library } from '#lib/store/library.svelte.ts';
 import { synth } from '#lib/store/synth.svelte.ts';
+import { scoreMap } from '#lib/ui/follow.ts';
+import { tuneMarks, type TuneMarks } from '#lib/ui/parts.ts';
 import type { PlayableClip, PlayerAdapter } from './adapter.ts';
 import { clampRate, clipBounds, type Trim } from './bounds.ts';
 import { HtmlAudioAdapter } from './html-audio.ts';
 import { LinkOutAdapter } from './link-out.ts';
 import { SynthAdapter } from './synth-adapter.ts';
+import { abcjsLibrary } from './synth.ts';
 import { YouTubeAdapter } from './youtube.ts';
 
 const RATE_KEY = 'tunejournal.player.rate';
@@ -54,6 +63,8 @@ class PlayerStore {
 	trim = $state<Trim>({});
 	previewing = $state(false);
 	readonly bounds = $derived(clipBounds(this.trim, this.duration));
+	/** A synthesized tune's part and bar starts (tune time), for the seek bar; none if unknown. */
+	marks = $state.raw<TuneMarks>();
 
 	#adapter?: PlayerAdapter;
 	#off?: () => void;
@@ -63,6 +74,12 @@ class PlayerStore {
 	#link = new LinkOutAdapter();
 	/** The setting and options a loaded synth clip was last rendered with. */
 	#synthRendered?: string;
+	/** Marks worked out per rendering signature (setting and options) for the loaded clip. */
+	#markCache = new Map<string, Promise<TuneMarks | undefined>>();
+	/** The signature of the rendering being heard: `marks` are only ever for this one. */
+	#heard?: string;
+	/** Which rendering (blob) was made with which signature. */
+	#blobSignatures = new WeakMap<Blob, string>();
 
 	/** The bar's element for the YouTube iframe. */
 	setVideoHost(el: HTMLElement | undefined) {
@@ -116,6 +133,7 @@ class PlayerStore {
 		this.time = clip.start ?? 0;
 		this.duration = source.durationSec;
 		this.renderedTempo = undefined;
+		this.#clearMarks();
 		try {
 			const playable = await this.#resolve(kind, clip, source);
 			if (token !== this.#loadToken) return;
@@ -162,11 +180,23 @@ class PlayerStore {
 			// while it's loaded: render with whatever they are now.
 			const { pieceId, clipId } = this.current!;
 			this.#synthRendered = this.#synthSignature(pieceId, clipId);
-			return new SynthAdapter((tempo, transpose) => {
+			const adapter = new SynthAdapter(async (tempo, transpose) => {
 				const now = this.#lookup(pieceId, clipId);
 				const latest = (now && synthTarget(now.piece, now.source)) ?? target;
-				return synth.render(latest, synth.optionsFor(now?.piece, now?.clip), tempo, transpose);
+				const options = synth.optionsFor(now?.piece, now?.clip);
+				const signature = synthSignatureOf(latest, options);
+				this.#mapTune(signature, latest, options);
+				const blob = await synth.render(latest, options, tempo, transpose);
+				this.#blobSignatures.set(blob, signature);
+				return blob;
 			});
+			// The marks change with what's heard: when a rendering is swapped in, not when asked for.
+			adapter.onSwap((blob) => {
+				if (this.#adapter !== adapter) return;
+				this.#heard = this.#blobSignatures.get(blob);
+				void this.#publishMarks();
+			});
+			return adapter;
 		}
 		if (kind === 'youtube') {
 			if (!this.#videoHost) throw new Error('The video player isn’t ready');
@@ -224,7 +254,46 @@ class PlayerStore {
 		const now = this.#lookup(pieceId, clipId);
 		const target = now && synthTarget(now.piece, now.source);
 		if (!now || !target) return undefined;
-		return JSON.stringify([target.settingId, synth.optionsFor(now.piece, now.clip)]);
+		return synthSignatureOf(target, synth.optionsFor(now.piece, now.clip));
+	}
+
+	#clearMarks() {
+		this.marks = undefined;
+		this.#heard = undefined;
+		this.#markCache = new Map();
+	}
+
+	/**
+	 * Works out (once per signature) a synth clip's part and bar marks from the ABC a rendering is
+	 * made from (as its notation follows a preview), alongside the rendering. Best effort: without
+	 * them the seek bar just has no marks.
+	 */
+	#mapTune(signature: string, target: SynthTarget, options: SynthOptions) {
+		if (this.#markCache.has(signature)) return;
+		const mapping = (async () => {
+			try {
+				const [setting, abcjs] = await Promise.all([synth.setting(target), abcjsLibrary()]);
+				const tune = buildTuneAbc(setting, options.timesThrough);
+				return tuneMarks(scoreMap(abcjs, tune.abc, secondsPerWhole(tune.tempo)));
+			} catch (e) {
+				console.warn('Couldn’t map the tune’s parts', e);
+				return undefined;
+			}
+		})();
+		this.#markCache.set(signature, mapping);
+	}
+
+	/** Shows the marks of the rendering being heard, once they're worked out (none till then). */
+	async #publishMarks() {
+		const heard = this.#heard;
+		const cache = this.#markCache;
+		const mapping = heard === undefined ? undefined : cache.get(heard);
+		if (!mapping) {
+			this.marks = undefined;
+			return;
+		}
+		const marks = await mapping;
+		if (this.#heard === heard && this.#markCache === cache) this.marks = marks;
 	}
 
 	/**
@@ -241,6 +310,7 @@ class PlayerStore {
 			const signature = this.#synthSignature(this.current.pieceId, this.current.clipId);
 			if (signature && signature !== this.#synthRendered) {
 				this.#synthRendered = signature;
+				// The marks follow once the new rendering is swapped in (see `onSwap`).
 				this.#adapter.rerender({ force: true });
 			}
 		}
@@ -313,7 +383,13 @@ class PlayerStore {
 		this.time = 0;
 		this.duration = undefined;
 		this.renderedTempo = undefined;
+		this.#clearMarks();
 	}
+}
+
+/** A rendering's identity besides speed and pitch: which setting, with which options. */
+function synthSignatureOf(target: SynthTarget, options: SynthOptions): string {
+	return JSON.stringify([target.settingId, options]);
 }
 
 export const player = new PlayerStore();

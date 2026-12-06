@@ -9,6 +9,8 @@ import {
 	noteAt,
 	openingBar,
 	playedBars,
+	playedMeasures,
+	playedVoice,
 	scoreMap,
 	windowAbc,
 	windowAt,
@@ -60,6 +62,48 @@ describe('playedBars', () => {
 			[1, 0, 1],
 			[1, 1, 2]
 		]);
+	});
+});
+
+describe('playedVoice and playedMeasures', () => {
+	const bars = barsAt(10, 20);
+	const note = (startChar: number, duration: number, rest = false) => ({
+		el_type: 'note',
+		duration,
+		elem: { startChar },
+		...(rest ? { rest: { type: 'rest' } } : { pitches: [{}] })
+	});
+	const bar = { el_type: 'bar' };
+
+	it('starts a measure on its rest, and splits a measure played twice in a row', () => {
+		// Measure 0 played twice (the repeat comes back to the same note), then measure 1 from a rest.
+		const voice = [
+			{ el_type: 'tempo', qpm: 120 },
+			note(1, 0.5),
+			bar,
+			note(1, 0.5),
+			bar,
+			note(11, 0.25, true),
+			note(13, 0.25),
+			bar
+		];
+		const { notes, spans, total } = playedVoice(voice, 2);
+		expect(notes).toEqual([
+			{ start: 0, startChar: 1 },
+			{ start: 1, startChar: 1 },
+			{ start: 2.5, startChar: 13 }
+		]);
+		expect(total).toBe(3);
+		expect(playedMeasures(spans, bars)).toEqual([
+			{ measure: 0, start: 0, end: 1 },
+			{ measure: 0, start: 1, end: 2 },
+			{ measure: 1, start: 2, end: 3 }
+		]);
+	});
+
+	it('gives up when a played bar spans two written measures', () => {
+		const { spans } = playedVoice([note(1, 0.5), note(11, 0.5), bar], 1);
+		expect(playedMeasures(spans, bars)).toBeUndefined();
 	});
 });
 

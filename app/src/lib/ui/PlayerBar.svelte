@@ -1,11 +1,13 @@
 <!--
 	The persistent mini-player (PLAN.md §6.6). Fixed to the bottom of every page; it publishes its
-	height as --player-h so pages, toasts and the floating buttons sit above it.
+	height as --player-h so pages, toasts and the floating buttons sit above it. Its top edge is the
+	seek bar (EdgeScrubber), the full width of the screen for fine scrubbing; the times sit under
+	the title.
 -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { formatRate } from '#lib/audio/bounds.ts';
+	import { formatRate, formatTime } from '#lib/audio/bounds.ts';
 	import { player } from '#lib/audio/player.svelte.ts';
 	import { untitled } from '#lib/domain/format.ts';
 	import { formatKey } from '#lib/domain/key.ts';
@@ -13,12 +15,14 @@
 	import { library } from '#lib/store/library.svelte.ts';
 	import { oembed } from '#lib/store/oembed.svelte.ts';
 	import ProviderIcon from './ProviderIcon.svelte';
-	import Scrubber from './Scrubber.svelte';
+	import EdgeScrubber from './EdgeScrubber.svelte';
 	import SpeedControl from './SpeedControl.svelte';
 
 	let bar = $state<HTMLElement>();
 	let videoHost = $state<HTMLElement>();
 	let speedOpen = $state(false);
+	/** Where the seek bar is being dragged to: the clock follows it at once. */
+	let scrubbing = $state<number>();
 
 	const current = $derived(player.current);
 	const piece = $derived(current ? library.doc?.pieces[current.pieceId] : undefined);
@@ -33,6 +37,9 @@
 	);
 	const bounds = $derived(player.bounds);
 	const end = $derived(Number.isFinite(bounds.end) ? bounds.end : bounds.start + 1);
+	const shownEnd = $derived(Math.max(end, bounds.start + 0.1));
+	// A synthesized tune's parts and bars, for the seek bar's dots and snapping.
+	const marks = $derived(player.kind === 'synth' ? player.marks : undefined);
 
 	$effect(() => {
 		player.setVideoHost(videoHost);
@@ -79,6 +86,20 @@
 		data-kind={player.kind}
 		data-rendered-tempo={player.renderedTempo ?? ''}
 	>
+		<!-- A fresh seek bar for each clip: no drag carries over to the next one. -->
+		{#key `${current.pieceId}/${current.clipId}`}
+			<EdgeScrubber
+				time={player.time}
+				start={bounds.start}
+				{end}
+				disabled={player.loading || !!player.error}
+				parts={marks?.parts}
+				bars={marks?.bars}
+				seekInterval={player.kind === 'youtube' ? 250 : 0}
+				onscrub={(t) => (scrubbing = t)}
+				onseek={(t) => player.seek(t)}
+			/>
+		{/key}
 		<div class="row">
 			<div class="video" class:shown={player.kind === 'youtube'} bind:this={videoHost}></div>
 			<button
@@ -93,7 +114,7 @@
 			</button>
 
 			<div class="info">
-				<div class="names">
+				<div class="line">
 					{#if source}<ProviderIcon provider={source.provider} />{/if}
 					<span class="title" data-testid="player-title">{title}</span>
 					{#if player.kind === 'synth'}<span
@@ -101,22 +122,21 @@
 							data-testid="synth-badge"
 							title="Synthesized from the setting’s ABC, not a real recording">♪ Synth</span
 						>{/if}
-					{#if piece}
-						<a class="piece" href={resolve('/(main)/piece/[id]', { id: piece.id })}
-							>{piece.title ?? untitled(piece.kind)}{#if key}&nbsp;· {formatKey(key)}{/if}</a
-						>
-					{/if}
 				</div>
 				{#if player.error}
 					<p class="error" role="alert">{player.error}</p>
 				{:else}
-					<Scrubber
-						time={player.time}
-						start={bounds.start}
-						{end}
-						disabled={player.loading}
-						onseek={(t) => player.seek(t)}
-					/>
+					<div class="line sub">
+						{#if piece}
+							<a class="piece" href={resolve('/(main)/piece/[id]', { id: piece.id })}
+								>{piece.title ?? untitled(piece.kind)}{#if key}&nbsp;· {formatKey(key)}{/if}</a
+							>
+						{/if}
+						<span class="times"
+							><span data-testid="scrub-time">{formatTime(scrubbing ?? player.time)}</span>
+							<span>/&nbsp;<span data-testid="scrub-end">{formatTime(shownEnd)}</span></span></span
+						>
+					</div>
 				{/if}
 			</div>
 
@@ -158,9 +178,9 @@
 		z-index: 40;
 		display: grid;
 		gap: var(--space-1);
-		padding: var(--space-1) var(--space-2) calc(var(--space-1) + env(safe-area-inset-bottom));
+		/* No top border: the seek bar is the edge. A little more room on top for its hit area. */
+		padding: var(--space-2) var(--space-2) calc(var(--space-1) + env(safe-area-inset-bottom));
 		background: var(--color-surface);
-		border-top: 1px solid var(--color-border);
 		box-shadow: var(--shadow);
 	}
 
@@ -222,14 +242,32 @@
 		min-width: 0;
 		display: grid;
 		overflow: hidden;
+		line-height: 1.35;
 	}
 
-	.names {
+	.line {
 		display: flex;
 		align-items: center;
 		gap: var(--space-1);
 		min-width: 0;
 		font-size: 0.875rem;
+	}
+
+	.sub {
+		font-size: 0.8125rem;
+	}
+
+	/* Never clipped: once the piece's link has shrunk away, the end time wraps under the time. */
+	.times {
+		flex: 0 1 auto;
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		column-gap: 0.25em;
+		margin-left: auto;
+		color: var(--color-muted);
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
 	}
 
 	.title {
@@ -250,9 +288,10 @@
 		white-space: nowrap;
 	}
 
+	/* Shrinks first (to nothing, if need be), before the clock does. */
 	.piece {
-		flex: 1 1 0;
-		min-width: 3rem;
+		flex: 0 1000 auto;
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -263,7 +302,10 @@
 	.error {
 		margin: 0;
 		color: var(--color-danger);
-		font-size: 0.875rem;
+		font-size: 0.8125rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.loop[aria-pressed='true'] {
@@ -286,7 +328,7 @@
 		display: block;
 	}
 
-	/* Desktop: one row, with the speed control inline between the scrubber and loop. */
+	/* Desktop: one row, with the speed control inline between the info and loop. */
 	@media (min-width: 52rem) {
 		.player {
 			display: flex;

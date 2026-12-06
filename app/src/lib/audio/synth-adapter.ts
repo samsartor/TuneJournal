@@ -45,6 +45,9 @@ export class SynthAdapter implements PlayerAdapter {
 	#token = 0;
 	#destroyed = false;
 	#swaps: Promise<void> = Promise.resolve();
+	/** A forced re-render asked for before the first rendering was in (new options mid-load). */
+	#pendingForce = false;
+	#onSwap?: (blob: Blob) => void;
 
 	constructor(render: SynthRenderer, audio?: HTMLAudioElement) {
 		this.#render = render;
@@ -79,12 +82,31 @@ export class SynthAdapter implements PlayerAdapter {
 		return { start: scale(this.#trim.start, 1 / tempo), end: scale(this.#trim.end, 1 / tempo) };
 	}
 
+	/**
+	 * Called with each rendering once it's the one playing (loaded, or swapped in by a re-render):
+	 * whatever depends on what's heard (the seek bar's marks) changes with it, not before.
+	 */
+	onSwap(listener: ((blob: Blob) => void) | undefined): void {
+		this.#onSwap = listener;
+	}
+
 	async load(clip: PlayableClip): Promise<void> {
 		this.#trim = { start: clip.start, end: clip.end };
 		const tempo = roundTempo(this.#rate);
-		const blob = await this.#render(tempo, this.#transpose);
+		this.#pendingForce = false; // This rendering already has the options as they are now.
+		const loading = (async () => {
+			const blob = await this.#render(tempo, this.#transpose);
+			if (this.#destroyed) return;
+			await this.#swapIn(blob, tempo, clip.url);
+		})();
+		// Re-renders asked for meanwhile wait for this one.
+		this.#swaps = loading.catch(() => {});
+		await loading;
 		if (this.#destroyed) return;
-		await this.#swapIn(blob, tempo, clip.url);
+		// Options or speed changed while the first rendering was made: render again with them.
+		const force = this.#pendingForce;
+		this.#pendingForce = false;
+		if (force || roundTempo(this.#rate) !== this.#tempo) this.rerender({ force });
 	}
 
 	/** Loads a rendering, keeping the place in the tune and whether it was playing. */
@@ -106,6 +128,7 @@ export class SynthAdapter implements PlayerAdapter {
 			if (old) URL.revokeObjectURL(old);
 			this.#emit();
 		}
+		if (!this.#destroyed) this.#onSwap?.(blob);
 	}
 
 	#emit() {
@@ -125,7 +148,12 @@ export class SynthAdapter implements PlayerAdapter {
 		clearTimeout(this.#timer);
 		this.#timer = undefined;
 		const tempo = roundTempo(this.#rate);
-		if (!this.#url || (!force && tempo === this.#tempo)) return;
+		if (!this.#url) {
+			// Still loading: once it's in, render again (with whatever the options are by then).
+			if (force) this.#pendingForce = true;
+			return;
+		}
+		if (!force && tempo === this.#tempo) return;
 		const token = ++this.#token;
 		const rendered = this.#render(tempo, this.#transpose);
 		rendered.catch(() => {}); // Reported below, once its turn comes.
@@ -189,7 +217,7 @@ export class SynthAdapter implements PlayerAdapter {
 		const next = Math.round(semitones);
 		if (next === this.#transpose) return;
 		this.#transpose = next;
-		if (this.#url) this.rerender({ force: true });
+		this.rerender({ force: true });
 	}
 
 	destroy(): void {
