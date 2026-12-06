@@ -9,7 +9,10 @@
 	import { pwaUpdate } from '#lib/pwa/update.svelte.ts';
 	import { audioFiles } from '#lib/store/audio.svelte.ts';
 	import { driveBackup } from '#lib/store/backup.svelte.ts';
+	import { feel } from '#lib/store/feel.svelte.ts';
 	import { gdrive } from '#lib/store/gdrive.svelte.ts';
+	import FeelPrompt from '#lib/ui/FeelPrompt.svelte';
+	import FeelView from '#lib/ui/FeelView.svelte';
 	import PlayerBar from '#lib/ui/PlayerBar.svelte';
 	import PreviewBanner from '#lib/ui/PreviewBanner.svelte';
 	import Toasts from '#lib/ui/Toasts.svelte';
@@ -48,4 +51,7 @@
 {@render children()}
 
 {#if !fullScreen}<PlayerBar />{/if}
+<!-- The Feel view opens from the player bar, Shuffle's player and Settings (§6.6). -->
+{#if feel.open}<FeelView />{/if}
+<FeelPrompt />
 <Toasts />

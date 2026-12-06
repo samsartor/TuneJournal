@@ -1,6 +1,6 @@
 <!--
 	Shuffle's own player (PLAN.md §6.5): a recording picker, a big play/pause, the large speed
-	control, loop and a scrubber. It drives the global player store, so speed and loop carry over
+	control, loop, a scrubber, and Feel for a synthesized setting (the Feel view, §14). It drives the global player store, so speed and loop carry over
 	from one card to the next. Pieces without anything playable get their links, or "No recordings".
 	Mount it with a {#key} on the piece, so each card starts on its first playable recording.
 -->
@@ -11,6 +11,7 @@
 	import { formatKey } from '#lib/domain/key.ts';
 	import { PROVIDERS, recordingTitle } from '#lib/domain/providers.ts';
 	import type { ClipId, Piece } from '#lib/domain/types.ts';
+	import { feel } from '#lib/store/feel.svelte.ts';
 	import { oembed } from '#lib/store/oembed.svelte.ts';
 	import { synth } from '#lib/store/synth.svelte.ts';
 	import ProviderIcon from './ProviderIcon.svelte';
@@ -80,6 +81,7 @@
 	data-loop={player.loop}
 	data-kind={current ? player.kind : ''}
 	data-rendered-tempo={current ? (player.renderedTempo ?? '') : ''}
+	data-renders={current ? player.renders : ''}
 >
 	{#if selected}
 		<div
@@ -136,7 +138,17 @@
 				{#if current && player.loading}<span class="spinner" aria-hidden="true"
 					></span>{:else if current && player.playing}❚❚{:else}▶{/if}
 			</button>
-			<span class="spacer" aria-hidden="true"></span>
+			{#if kinds.get(selected.clip.id) === 'synth'}
+				<button
+					type="button"
+					class="btn-quiet feel"
+					title="How it’s played: lilt, accents and each quaver of the bar"
+					disabled={!current}
+					onclick={() => feel.openForPiece(piece.id, selected.clip.id)}>Feel</button
+				>
+			{:else}
+				<span class="spacer" aria-hidden="true"></span>
+			{/if}
 		</div>
 
 		{#if current && player.error}

@@ -3,9 +3,12 @@
 // render (header, tempo, times through), the instruments and their sample ranges, and the audio
 // cache key of a rendering. The browser half (abcjs, Web Audio) is in audio/synth.ts.
 
+import { hashText } from './hash.ts';
 import { HUMANIZE_OFF, humanizeKey, type Humanize } from './humanize.ts';
 import { parseKey } from './key.ts';
 import type { Piece, Source } from './types.ts';
+
+export { hashText };
 
 /** Bump when renderings change (instrument mapping, mixing), so stale cached audio is ignored. */
 export const SYNTH_VERSION = 2;
@@ -251,16 +254,6 @@ export function renderRequest(
 		timesThrough: tune.timesThrough,
 		humanize: options.humanize
 	};
-}
-
-/** FNV-1a, as 8 hex digits: enough to tell one setting's ABC from an edited one. */
-export function hashText(text: string): string {
-	let h = 0x811c9dc5;
-	for (let i = 0; i < text.length; i++) {
-		h ^= text.charCodeAt(i);
-		h = Math.imul(h, 0x01000193);
-	}
-	return (h >>> 0).toString(16).padStart(8, '0');
 }
 
 export const SYNTH_CACHE_PREFIX = 'synth:';

@@ -12,6 +12,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { player } from '#lib/audio/player.svelte.ts';
+	import { feel } from '#lib/store/feel.svelte.ts';
 	import { hasKey } from '#lib/domain/derived.ts';
 	import { relativeTime, untitled } from '#lib/domain/format.ts';
 	import { formatKey } from '#lib/domain/key.ts';
@@ -130,9 +131,25 @@
 		session = { ...session, i: session.i + 1 };
 	}
 
-	function practiced() {
+	/**
+	 * Before dealing another card (`next`, or a reshuffle): unsaved Feel view changes for the one
+	 * that's up ask first, as loading another piece in the player does (§14 "Feel view").
+	 */
+	function confirmDeal(next = order?.[session.i + 1]): Promise<boolean> {
+		return feel.confirmLoad(next);
+	}
+
+	async function skip() {
+		if (await confirmDeal()) advance();
+	}
+
+	async function newShuffle() {
+		if (await confirmDeal(undefined)) reshuffle();
+	}
+
+	async function practiced() {
 		const p = piece;
-		if (!p) return;
+		if (!p || !(await confirmDeal())) return;
 		const skill = p.skill;
 		const atStart = snapshot?.card?.id === p.id ? snapshot.card.skill : skill;
 		const changed = skill !== atStart && skill !== undefined;
@@ -161,9 +178,9 @@
 			e.preventDefault();
 			playerUi?.toggle();
 		} else if (e.key === 'p' || e.key === 'P') {
-			practiced();
+			void practiced();
 		} else if (e.key === 's' || e.key === 'S') {
-			advance();
+			void skip();
 		}
 	}
 
@@ -206,7 +223,7 @@
 					class="icon-btn"
 					aria-label="Reshuffle"
 					title="Reshuffle: a new order from the start"
-					onclick={reshuffle}>⤮</button
+					onclick={newShuffle}>⤮</button
 				>
 			{/if}
 			<a class="icon-btn close" href={resolve('/(main)')} aria-label="Close shuffle" title="Close"
@@ -264,7 +281,7 @@
 					/>
 				</div>
 				<div class="buttons">
-					<button type="button" class="btn-quiet skip" onclick={advance}>
+					<button type="button" class="btn-quiet skip" onclick={skip}>
 						Skip <span aria-hidden="true">→</span>
 					</button>
 					<button type="button" class="practiced" onclick={practiced}>

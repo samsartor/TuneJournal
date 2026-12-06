@@ -1,40 +1,27 @@
 <!--
-	One playback profile's settings for synthesized thesession settings (PLAN.md §6.6, §14 "Tag
-	playback profiles"): instrument, times through the tune, chord accompaniment, and the feel (lilt,
-	accent and attack on the strong quavers). Sliders report once they settle; the caller writes the
-	change to the library, which re-renders whatever synthesized tune is loaded, in place.
+	The Feel view's playback settings (PLAN.md §6.6, §14 "Feel view"): instrument, times through the
+	tune, chord accompaniment, and the feel macros (lilt, accent and attack on the strong quavers).
+	Every movement is reported at once (`settled` false while a slider moves, true on release), so
+	the piano roll follows the sliders live; the draft store re-renders once they settle.
 -->
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-	import {
-		HUMANIZE_OFF,
-		LILT_NOTCHES,
-		formatLilt,
-		liltNotch,
-		type Humanize
-	} from '#lib/domain/humanize.ts';
+	import { LILT_NOTCHES, formatLilt, liltNotch } from '#lib/domain/humanize.ts';
 	import { INSTRUMENTS, INSTRUMENT_IDS, MAX_TIMES_THROUGH } from '#lib/domain/synth.ts';
 	import type { PlaybackProfileSettings } from '#lib/domain/types.ts';
 
 	let {
 		settings,
-		seed,
 		label,
 		onchange
 	}: {
 		settings: PlaybackProfileSettings;
-		/** The feel "Default" goes back to: this profile's seeded one. */
-		seed: Humanize;
 		/** The group's accessible name, e.g. "Reel profile". */
 		label: string;
-		onchange: (patch: Partial<PlaybackProfileSettings>) => void;
+		onchange: (patch: Partial<PlaybackProfileSettings>, settled: boolean) => void;
 	} = $props();
 
 	const uid = $props.id();
 	const times = Array.from({ length: MAX_TIMES_THROUGH }, (_, i) => i + 1);
-
-	/** Waits for a slider to settle before re-rendering what's loaded. */
-	const SETTLE_MS = 400;
 
 	type Amount = 'lilt' | 'accent' | 'attack';
 	const signed = (v: number) => (v > 0 ? `+${v}` : String(v));
@@ -84,43 +71,6 @@
 			step: 5
 		}
 	];
-
-	/** Slider positions not yet applied (a drag in progress). */
-	let draft = $state<Partial<Humanize>>({});
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const feel = $derived({
-		lilt: settings.lilt,
-		accent: settings.accent,
-		attack: settings.attack,
-		...draft
-	});
-
-	function commit() {
-		clearTimeout(timer);
-		timer = undefined;
-		if (Object.keys(draft).length === 0) return;
-		const patch = draft;
-		draft = {};
-		onchange(patch);
-	}
-
-	function slide(field: Amount, value: number, settled: boolean) {
-		draft = { ...draft, [field]: value };
-		clearTimeout(timer);
-		if (settled) commit();
-		else timer = setTimeout(commit, SETTLE_MS);
-	}
-
-	function setFeel(h: Humanize) {
-		clearTimeout(timer);
-		draft = {};
-		onchange({ lilt: h.lilt, accent: h.accent, attack: h.attack });
-	}
-
-	const same = (a: Humanize, b: Humanize) =>
-		a.lilt === b.lilt && a.accent === b.accent && a.attack === b.attack;
-
-	onDestroy(commit);
 </script>
 
 <div class="synth-options" role="group" aria-label={label}>
@@ -129,7 +79,7 @@
 		<select
 			id="{uid}-instrument"
 			value={settings.instrument}
-			onchange={(e) => onchange({ instrument: e.currentTarget.value })}
+			onchange={(e) => onchange({ instrument: e.currentTarget.value }, true)}
 		>
 			{#each INSTRUMENT_IDS as id (id)}
 				<option value={id}>{INSTRUMENTS[id].label}</option>
@@ -141,7 +91,7 @@
 		<select
 			id="{uid}-times"
 			value={String(settings.timesThrough)}
-			onchange={(e) => onchange({ timesThrough: Number(e.currentTarget.value) })}
+			onchange={(e) => onchange({ timesThrough: Number(e.currentTarget.value) }, true)}
 		>
 			{#each times as n (n)}
 				<option value={String(n)}>{n}×</option>
@@ -152,32 +102,20 @@
 		<input
 			type="checkbox"
 			checked={settings.chords}
-			onchange={(e) => onchange({ chords: e.currentTarget.checked })}
+			onchange={(e) => onchange({ chords: e.currentTarget.checked }, true)}
 		/>
 		Chord accompaniment
 	</label>
 	<div class="humanize" role="group" aria-labelledby="{uid}-humanize">
 		<div class="humanize-head">
 			<span class="label" id="{uid}-humanize">Feel</span>
-			<button
-				type="button"
-				class="btn-quiet"
-				disabled={same(feel, HUMANIZE_OFF)}
-				onclick={() => setFeel(HUMANIZE_OFF)}>As written</button
-			>
-			<button
-				type="button"
-				class="btn-quiet"
-				disabled={same(feel, seed)}
-				onclick={() => setFeel(seed)}>Default</button
-			>
 		</div>
 		<p class="muted hint">
-			On the strong quavers: 1, 3, 5, 7 of a reel’s bar, 1 and 4 of a jig’s. Below 0, the quavers
-			between get the emphasis instead.
+			On the strong quavers: 1, 3, 5, 7 of a reel’s bar, 1 and 4 of a jig’s. The steps below build
+			on these.
 		</p>
 		{#each AMOUNTS as amount (amount.field)}
-			{@const value = feel[amount.field]}
+			{@const value = settings[amount.field]}
 			<div class="amount">
 				<div class="row">
 					<label for="{uid}-{amount.field}">{amount.label}</label>
@@ -193,9 +131,9 @@
 					aria-valuetext={amount.text(value)}
 					aria-describedby="{uid}-{amount.field}-hint"
 					oninput={(e) =>
-						slide(amount.field, amount.fromSlider(Number(e.currentTarget.value)), false)}
+						onchange({ [amount.field]: amount.fromSlider(Number(e.currentTarget.value)) }, false)}
 					onchange={(e) =>
-						slide(amount.field, amount.fromSlider(Number(e.currentTarget.value)), true)}
+						onchange({ [amount.field]: amount.fromSlider(Number(e.currentTarget.value)) }, true)}
 				/>
 				<p class="hint muted" id="{uid}-{amount.field}-hint">{amount.hint}</p>
 			</div>

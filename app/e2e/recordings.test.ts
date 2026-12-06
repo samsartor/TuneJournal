@@ -283,14 +283,17 @@ test('pastes YouTube and Spotify links, plays YouTube in the stub player', async
 	await expect(bar).toHaveAttribute('data-start', '30.00');
 	await expect(bar).toHaveAttribute('data-end', '240.00');
 	await expect.poll(() => time(page)).toBeGreaterThan(30.3);
-	// The clock stays whole beside the video, even on a narrow phone (the piece's link gives way).
+	// The clock stays whole, even on a narrow phone, where it has the bar's second row to itself
+	// (with loop, speed and Feel) under the title.
 	const viewport = page.viewportSize()!;
 	if (viewport.width < 600) await page.setViewportSize({ ...viewport, width: 375 });
-	const infoBox = (await bar.getByTestId('player-title').locator('xpath=../..').boundingBox())!;
+	const barBox = (await bar.boundingBox())!;
+	const titleBox = (await bar.getByTestId('player-title').boundingBox())!;
 	for (const id of ['scrub-time', 'scrub-end']) {
 		const box = (await bar.getByTestId(id).boundingBox())!;
-		expect(box.x).toBeGreaterThanOrEqual(infoBox.x - 0.5);
-		expect(box.x + box.width).toBeLessThanOrEqual(infoBox.x + infoBox.width + 0.5);
+		expect(box.x).toBeGreaterThanOrEqual(barBox.x - 0.5);
+		expect(box.x + box.width).toBeLessThanOrEqual(barBox.x + barBox.width + 0.5);
+		if (viewport.width < 600) expect(box.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
 	}
 	await page.setViewportSize(viewport);
 	const speed = await speedControls(page);

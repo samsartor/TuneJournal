@@ -12,7 +12,8 @@
 		fixed = [],
 		selected,
 		onselect,
-		placeholder = 'Add a tag…'
+		placeholder = 'Add a tag…',
+		chips = true
 	}: {
 		tags: string[];
 		/** Library tags, most used first. */
@@ -27,6 +28,8 @@
 		selected?: string;
 		onselect?: (tag: string) => void;
 		placeholder?: string;
+		/** Show `tags` and `fixed` as chips (off: they're only left out of the suggestions). */
+		chips?: boolean;
 	} = $props();
 
 	const MAX_OPTIONS = 8;
@@ -80,7 +83,7 @@
 			e.preventDefault();
 			e.stopPropagation();
 			open = false;
-		} else if (e.key === 'Backspace' && text === '' && tags.length > 0) {
+		} else if (e.key === 'Backspace' && text === '' && chips && tags.length > 0) {
 			onremove(tags[tags.length - 1]);
 		}
 	}
@@ -115,7 +118,7 @@
 <div class="tag-input">
 	<label for={id}>{label}</label>
 	<div class="box">
-		{#if tags.length + fixed.length > 0}
+		{#if chips && tags.length + fixed.length > 0}
 			<ul class="chips" aria-label="Current {label.toLowerCase()}">
 				{#each tags as tag (tag)}
 					<li class="chip" class:selected={isSelected(tag)}>

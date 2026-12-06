@@ -3,8 +3,21 @@ import {
 	ATTACK_SECONDS,
 	HUMANIZE_OFF,
 	LILT_NOTCHES,
+	MIN_STEP_GAP,
+	NEUTRAL_STEP,
 	beatGroups,
+	composeSteps,
 	humanizeKey,
+	isRemapped,
+	liltStarts,
+	normalizeSteps,
+	offsetRange,
+	remapSteps,
+	stepWarp,
+	stepsFrom,
+	withStep,
+	type FeelSteps,
+	type Step,
 	humanizeNotes,
 	isHumanizeOff,
 	clampLilt,
@@ -296,20 +309,24 @@ describe('humanizing notes', () => {
 		const tracks = [reelTrack()];
 		expect(humanizeNotes(input(tracks, { lilt: 1.4, accent: 0 }))).toEqual([]);
 		const onsets = humanizeNotes(input([reelTrack()], { lilt: 1.4, attack: 30 }));
-		expect(onsets).toEqual([0, 0.25, 0.5, 0.75, 1]);
+		const strong = [0, 0.25, 0.5, 0.75, 1];
+		expect(onsets).toEqual(strong.map((t) => ({ at: t, amount: 30 })));
 		// A negative attack still shapes the strong onsets (fading them in), never the others.
-		expect(humanizeNotes(input([reelTrack()], { attack: -30 }))).toEqual([0, 0.25, 0.5, 0.75, 1]);
+		expect(humanizeNotes(input([reelTrack()], { attack: -30 }))).toEqual(
+			strong.map((t) => ({ at: t, amount: -30 }))
+		);
 	});
 });
 
 describe('attack', () => {
 	const rate = 1000;
+	const at = (times: number[], amount: number) => times.map((t) => ({ at: t, amount }));
 	const window = ATTACK_SECONDS * rate;
 	const ones = () => new Float32Array(400).fill(1);
 
 	it('boosts the start of strong notes and eases back', () => {
 		const samples = ones();
-		shapeAttack(samples, rate, [0.1, 0.3], 100);
+		shapeAttack(samples, rate, at([0.1, 0.3], 100));
 		expect(samples[99]).toBe(1);
 		expect(samples[100]).toBeCloseTo(3, 5);
 		expect(samples[100 + window / 2]).toBeGreaterThan(1);
@@ -318,13 +335,13 @@ describe('attack', () => {
 		expect(samples[300]).toBeCloseTo(3, 5);
 		// Gentler with a smaller setting.
 		const light = ones();
-		shapeAttack(light, rate, [0.1], 15);
+		shapeAttack(light, rate, at([0.1], 15));
 		expect(light[100]).toBeCloseTo(1.3, 5);
 	});
 
 	it('fades strong notes in with a negative setting', () => {
 		const samples = ones();
-		shapeAttack(samples, rate, [0.1], -100);
+		shapeAttack(samples, rate, at([0.1], -100));
 		expect(samples[100]).toBe(0);
 		expect(samples[110]).toBeGreaterThan(0);
 		expect(samples[120]).toBeGreaterThan(samples[110]);
@@ -333,14 +350,14 @@ describe('attack', () => {
 
 	it('ends each onset’s shaping at the next', () => {
 		const samples = ones();
-		shapeAttack(samples, rate, [0.1, 0.12], 100);
+		shapeAttack(samples, rate, at([0.1, 0.12], 100));
 		expect(samples[119]).toBeLessThan(3);
 		expect(samples[120]).toBeCloseTo(3, 5);
 	});
 
 	it('changes nothing at 0', () => {
 		const samples = ones();
-		shapeAttack(samples, rate, [0.1, 0.2], 0);
+		shapeAttack(samples, rate, at([0.1, 0.2], 0));
 		expect(samples).toEqual(ones());
 	});
 });
@@ -368,5 +385,241 @@ describe('settings', () => {
 		expect(humanizeKey({ lilt: 1.5, accent: -20, attack: 0 })).toBe('hr1.5,-20,0');
 		expect(humanizeKey({ lilt: 1, accent: 30, attack: 10 })).toBe('hr1,30,10');
 		expect(humanizeKey({ lilt: 1 / 1.5, accent: 0, attack: 0 })).toBe('hr0.667,0,0');
+	});
+});
+
+/** Reel steps (8 in twos) with some steps edited. */
+const reelSteps = (edits: Record<number, Partial<Step>>): FeelSteps =>
+	stepsFrom(
+		2,
+		8,
+		Array.from({ length: 8 }, (_, i) => ({ ...NEUTRAL_STEP, ...edits[i] }))
+	) as FeelSteps;
+
+describe('steps: composing with the macros', () => {
+	it('adds manual deltas to what the macros make of each step', () => {
+		const steps = reelSteps({ 1: { offset: 0.1, gain: 1.5, attack: 20 }, 2: { attack: -100 } });
+		const h = settings({ lilt: 2, accent: 40, attack: 50, steps });
+		const eff = composeSteps(h, 2, 8);
+		const lilt = liltStarts(2, 8, 2);
+		// Lilt 2:1 in a reel: the strong quaver 4/3 long, the weak one starting there.
+		expect(lilt[1]).toBeCloseTo(4 / 3, 9);
+		expect(eff[1].start).toBeCloseTo(4 / 3 + 0.1, 9);
+		expect(eff[3].start).toBeCloseTo(2 + 4 / 3, 9);
+		// Gain: the accent's (weak: ×0.8) × the manual gain.
+		expect(eff[1].gain).toBeCloseTo(0.8 * 1.5, 9);
+		expect(eff[0].gain).toBeCloseTo(1.2, 9);
+		// Attack: the macro on strong steps only, plus the manual, clamped.
+		expect(eff[0].attack).toBe(50);
+		expect(eff[1].attack).toBe(20);
+		expect(eff[2].attack).toBe(-50);
+		expect(eff[3].attack).toBe(0);
+		// Length 1: sounds up to the next step.
+		expect(eff[1].end).toBeCloseTo(eff[2].start, 9);
+	});
+
+	it('moving a slider changes the effective steps but keeps the manual deltas', () => {
+		const steps = reelSteps({ 1: { offset: 0.2, gain: 0.5 } });
+		const before = composeSteps(settings({ lilt: 1, accent: 0, steps }), 2, 8);
+		const after = composeSteps(settings({ lilt: 1.5, accent: 60, steps }), 2, 8);
+		expect(after[1].start).not.toBeCloseTo(before[1].start, 3);
+		expect(after[1].gain).not.toBeCloseTo(before[1].gain, 3);
+		expect(after[1].manual).toEqual(before[1].manual);
+		expect(after[1].manual).toMatchObject({ offset: 0.2, gain: 0.5 });
+		// …and editing a step leaves the macros alone.
+		const edited = withStep(settings({ lilt: 1.5, accent: 60 }), 2, 8, 3, { gain: 1.2 });
+		expect(edited).toMatchObject({ lilt: 1.5, accent: 60, attack: 0 });
+		expect(composeSteps(edited, 2, 8)[3].manual.gain).toBe(1.2);
+	});
+
+	it('keeps neighbouring starts apart, across the bar line too', () => {
+		// Lilt 1:2 makes the strong quaver 2/3 long; pull the next one back half a quaver.
+		const steps = reelSteps({ 1: { offset: -0.5 }, 7: { offset: 0.5 }, 0: { offset: -0.5 } });
+		const eff = composeSteps(settings({ lilt: 0.5, steps }), 2, 8);
+		for (let i = 1; i < 8; i++)
+			expect(eff[i].start - eff[i - 1].start).toBeGreaterThanOrEqual(MIN_STEP_GAP - 1e-9);
+		expect(eff[0].start + 8 - eff[7].start).toBeGreaterThanOrEqual(MIN_STEP_GAP - 1e-9);
+		// The range a drag is clamped to says the same.
+		const [lo, hi] = offsetRange(settings({ lilt: 0.5 }), 2, 8, 1);
+		expect(liltStarts(2, 8, 0.5)[1] + lo).toBeCloseTo(MIN_STEP_GAP, 9);
+		expect(hi).toBe(0.5);
+	});
+});
+
+describe('steps: the warp', () => {
+	const g = grid(4, 4);
+	// A crotchet pickup, three bars, a shortened last bar of six quavers.
+	const starts = [0, 0.25, 1.25, 2.25, 3.25];
+	const total = 3.25 + 0.75;
+	const groups = beatGroups(starts, total, g, 1);
+	const steps = reelSteps({ 0: { offset: 0.3 }, 1: { offset: -0.2 }, 7: { offset: 0.5 } });
+
+	it('is increasing and continuous everywhere, across bar lines', () => {
+		const warp = stepWarp(groups, g, settings({ lilt: 1.5, steps }), total);
+		let prev = -Infinity;
+		const dt = 1 / 512;
+		for (let t = 0; t <= total + 1e-9; t += dt) {
+			const w = warp(t);
+			expect(w).toBeGreaterThan(prev);
+			// No jumps: a step of dt moves it by at most a few times dt.
+			if (prev > -Infinity) expect(w - prev).toBeLessThan(dt * 4);
+			prev = w;
+		}
+		expect(warp(0)).toBeGreaterThanOrEqual(0);
+	});
+
+	it('puts each step where composeSteps does, every bar', () => {
+		const h = settings({ lilt: 1.5, steps });
+		const warp = stepWarp(groups, g, h, total);
+		const eff = composeSteps(h, 2, 8);
+		for (const bar of [0.25, 1.25, 2.25])
+			for (let i = 0; i < 8; i++) expect(warp(bar + i * E)).toBeCloseTo(bar + eff[i].start * E, 9);
+		// The bar line goes where the next bar's first step goes.
+		expect(warp(1.25)).toBeCloseTo(1.25 + 0.3 * E, 9);
+	});
+
+	it('never moves anything before 0', () => {
+		const early = reelSteps({ 0: { offset: -0.5 } });
+		const warp = stepWarp(beatGroups([0], 1, g), g, settings({ steps: early }), 1);
+		expect(warp(0)).toBe(0);
+		expect(warp(E)).toBeGreaterThan(0);
+	});
+
+	it('is the lilt alone without offsets', () => {
+		const h = settings({ lilt: 1.5, steps: reelSteps({ 2: { gain: 0.5 } }) });
+		const warp = stepWarp(groups, g, h, total);
+		const lilt = liltWarp(groups, g, 1.5);
+		for (let t = 0; t < total; t += 1 / 64) expect(warp(t)).toBe(lilt(t));
+	});
+});
+
+describe('steps: rendering notes', () => {
+	it('moves, accents, shapes and shortens notes per step', () => {
+		const tracks = [reelTrack()];
+		const steps = reelSteps({ 1: { offset: 0.2, gain: 1.5, attack: 40, length: 0.5 } });
+		const onsets = humanizeNotes(input(tracks, { steps }));
+		const second = tracks[0][3];
+		// The bar's second quaver: a fifth of a quaver late, half as long, louder.
+		expect(second.start).toBeCloseTo(0.25 + 1.2 * E, 6);
+		expect(second.duration).toBeCloseTo(0.5 * 0.8 * E, 6);
+		expect(second.volume).toBe(127);
+		// Every onset is listed, with its own amount (0 ends the shaping before it).
+		expect(onsets.find((o) => Math.abs(o.at - second.start!) < 1e-6)?.amount).toBe(40);
+		expect(onsets.find((o) => o.at === 0.25)?.amount).toBe(0);
+	});
+
+	it('interpolates gain, attack and length for notes between steps', () => {
+		// Quaver triplet over steps 0 and 1 of the bar: the middle note is between them.
+		const third = E * (2 / 3);
+		const track: NoteEvent[] = [0, 1, 2].map((i) => ({
+			cmd: 'note',
+			start: i * third,
+			duration: third,
+			volume: 80
+		}));
+		const steps = reelSteps({ 0: { gain: 0.5, attack: 20 }, 1: { gain: 1.5, attack: 60 } });
+		const onsets = humanizeNotes({
+			tracks: [track],
+			meter: { num: 4, den: 4 },
+			barStarts: [0],
+			total: 1,
+			copies: 1,
+			settings: settings({ steps })
+		});
+		// The middle note starts 2/3 of the way from step 0 to step 1.
+		expect(track[1].volume).toBe(Math.round(80 * (0.5 + (2 / 3) * 1)));
+		expect(onsets[1].amount).toBe(Math.round(20 + (2 / 3) * 40));
+		// The last starts 1/3 of the way from step 1 to step 2 (neutral).
+		expect(track[2].volume).toBe(Math.round(80 * (1.5 - (1 / 3) * 0.5)));
+	});
+
+	it('a note over several steps takes the length of the step its end falls in', () => {
+		const track: NoteEvent[] = [{ cmd: 'note', start: 0, duration: 2 * E, volume: 80 }];
+		const steps = reelSteps({ 0: { length: 0.3 }, 1: { length: 0.5 } });
+		humanizeNotes({
+			tracks: [track],
+			meter: { num: 4, den: 4 },
+			barStarts: [0],
+			total: 1,
+			copies: 1,
+			settings: settings({ steps })
+		});
+		expect(track[0].duration).toBeCloseTo(E + 0.5 * E, 6);
+	});
+});
+
+describe('steps: remapping and storage', () => {
+	it('tiles steps over a bar of the same group size', () => {
+		const reel = reelSteps({ 0: { gain: 0.5 }, 1: { gain: 1.5 }, 2: { gain: 0.9 } });
+		// 2/4 (4 steps): groups 0 and 1 of the reel's.
+		expect(remapSteps(reel, 2, 4).map((s) => s.gain)).toEqual([0.5, 1.5, 0.9, 1]);
+		// 3/2 (12 steps): the reel's four groups, then again from its first.
+		expect(remapSteps(reel, 2, 12).map((s) => s.gain)).toEqual([
+			0.5, 1.5, 0.9, 1, 1, 1, 1, 1, 0.5, 1.5, 0.9, 1
+		]);
+		expect(isRemapped(reel, 2, 8)).toBe(false);
+		expect(isRemapped(reel, 2, 4)).toBe(true);
+	});
+
+	it('remaps between 4/4 and 6/8: first to first, the rest from the last', () => {
+		const reel = reelSteps({
+			0: { gain: 0.5 },
+			1: { gain: 1.5 },
+			2: { gain: 0.8 },
+			3: { gain: 1.2 }
+		});
+		// A jig bar: two groups of three, from the reel's first two groups.
+		expect(remapSteps(reel, 3, 6).map((s) => s.gain)).toEqual([0.5, 1.5, 1.5, 0.8, 1.2, 1.2]);
+		const jig = stepsFrom(
+			3,
+			6,
+			[0.5, 1.5, 0.7, 0.9, 1.1, 1.3].map((gain) => ({ ...NEUTRAL_STEP, gain }))
+		)!;
+		// A reel bar from a jig's: each pair takes the jig group's first and last.
+		expect(remapSteps(jig, 2, 8).map((s) => s.gain)).toEqual([
+			0.5, 0.7, 0.9, 1.3, 0.5, 0.7, 0.9, 1.3
+		]);
+		// The first edit stores the steps for the meter being edited.
+		const edited = withStep(settings({ steps: jig }), 2, 8, 2, { gain: 2 });
+		expect(edited.steps).toMatchObject({ group: 2, n: 8 });
+		expect(edited.steps!.s[2][2]).toBe(2);
+		expect(edited.steps!.s[1][2]).toBe(0.7);
+	});
+
+	it('normalizes stored steps', () => {
+		expect(normalizeSteps(undefined)).toBeUndefined();
+		expect(normalizeSteps({ group: 4, n: 8, s: [] })).toBeUndefined();
+		expect(normalizeSteps({ group: 2, n: 7, s: [] })).toBeUndefined();
+		expect(normalizeSteps({ group: 2, n: 8, s: 'x' })).toBeUndefined();
+		// All neutral: none.
+		expect(normalizeSteps({ group: 2, n: 4, s: [[0, 1, 1, 0]] })).toBeUndefined();
+		const n = normalizeSteps({
+			group: 2,
+			n: 4,
+			s: [[9, 0, 5, 300], 'bad', [0.123456, 1.004, 1, -0.4], [0, 1, 1]]
+		})!;
+		expect(n).toEqual({
+			group: 2,
+			n: 4,
+			s: [
+				[0.5, 0.2, 2, 100],
+				[0, 1, 1, 0],
+				[0.12, 1, 1, 0],
+				[0, 1, 1, 0]
+			]
+		});
+		expect(normalizeHumanize({ lilt: 1, steps: n }).steps).toEqual(n);
+	});
+
+	it('keys steps by a hash, only when there are any', () => {
+		const steps = reelSteps({ 1: { offset: 0.1 } });
+		const key = humanizeKey({ lilt: 1, accent: 30, attack: 10, steps });
+		expect(key).toMatch(/^hr1,30,10;f[0-9a-f]{8}$/);
+		expect(humanizeKey({ lilt: 1, accent: 0, attack: 0, steps })).toMatch(/^hr1,0,0;f/);
+		expect(
+			humanizeKey({ lilt: 1, accent: 30, attack: 10, steps: reelSteps({ 1: { offset: 0.2 } }) })
+		).not.toBe(key);
+		expect(isHumanizeOff({ ...HUMANIZE_OFF, steps })).toBe(false);
+		expect(humanizeKey({ lilt: 1, accent: 30, attack: 10 })).toBe('hr1,30,10');
 	});
 });

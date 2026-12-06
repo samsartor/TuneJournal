@@ -125,7 +125,7 @@ describe('humanizing abcjs sequences', () => {
 		it('stresses the main note from where its graces start, and leaves the graces alone', () => {
 			const { input, melody } = graced();
 			const before = melody().map((n) => n.volume);
-			const onsets = humanizeNotes(input({ lilt: 1, accent: 40, attack: 20 }));
+			const onsets = humanizeNotes(input({ lilt: 1, accent: 40, attack: 20 })).map((o) => o.at);
 			const after = melody().map((n) => n.volume);
 			// Graces keep their velocity.
 			melody().forEach((n, i) => {

@@ -161,6 +161,11 @@ describe('render requests and the audio cache key', () => {
 		// Times through changes the ABC, so the hash.
 		const twice = synthCacheKey(1, renderRequest(buildTuneAbc({ abc: COOLEYS }, 3), plain));
 		expect(twice).not.toBe(key);
+		// Per-step feel adds a hash of the steps to the humanize part (and one without the macros).
+		const steps = { group: 2 as const, n: 8, s: [[0.1, 1, 1, 0]] };
+		const stepped = human({ accent: 30, attack: 10, steps });
+		expect(stepped).toMatch(/:hr1,30,10;f[0-9a-f]{8}@1\.00$/);
+		expect(human({ steps })).toMatch(/:hr1,0,0;f[0-9a-f]{8}@1\.00$/);
 		// Every speed of one rendering shares a family, for pruning.
 		const family = synthCacheFamily(1, renderRequest(tune, plain, 0.6));
 		expect(key.startsWith(`${family}@`)).toBe(true);

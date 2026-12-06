@@ -84,7 +84,7 @@
 		synthOf && piece && library.doc ? profileFor(library.doc, piece) : undefined
 	);
 	const profileHref = $derived(
-		`${resolve('/settings')}${profile?.key ? `?profile=${encodeURIComponent(profile.key)}` : ''}#synth` as ResolvedPathname
+		`${resolve('/settings')}?profile=${encodeURIComponent(profile?.key ?? 'default')}#synth` as ResolvedPathname
 	);
 	let showNotation = $state(false);
 
@@ -252,8 +252,11 @@
 						</p>
 						{#if profile}
 							<p data-testid="playback-profile">
-								Playback: {profile.label} profile ·
-								<a href={profileHref} onclick={() => dialog.close()}>Change in Settings</a>
+								Playback: <a
+									href={profileHref}
+									title="Edit how this profile plays"
+									onclick={() => dialog.close()}>{profile.label} profile</a
+								>
 							</p>
 							<div class="field">
 								<label for="{uid}-instrument">Instrument</label>
