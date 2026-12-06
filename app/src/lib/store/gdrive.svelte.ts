@@ -12,6 +12,7 @@ import {
 	DriveClient,
 	GisTokenSource,
 	pickAudio,
+	silentTokens,
 	type GoogleConfig,
 	type PickedFile,
 	type UploadedFile
@@ -29,6 +30,8 @@ class GDriveStore {
 
 	#tokens?: GisTokenSource;
 	#client?: DriveClient;
+	#silent?: DriveClient;
+	#tokenListeners = new Set<() => void>();
 
 	get #source(): GisTokenSource {
 		this.#tokens ??= new GisTokenSource(this.config.clientId);
@@ -40,6 +43,31 @@ class GDriveStore {
 		return this.#client;
 	}
 
+	/**
+	 * A client that never opens Google's popup, for work nobody clicked for (store/backup.svelte.ts):
+	 * without a cached token its requests fail with `TokenNeededError`.
+	 */
+	get silentClient(): DriveClient {
+		this.#silent ??= new DriveClient(silentTokens(this.#source));
+		return this.#silent;
+	}
+
+	/** Whether there's a token to use without asking Google, i.e. without a popup. */
+	get hasToken(): boolean {
+		return this.#source.hasValidToken;
+	}
+
+	/** Calls `listener` whenever a click got a token, so waiting work can use it. Returns an unsubscribe. */
+	onToken(listener: () => void): () => void {
+		this.#tokenListeners.add(listener);
+		return () => this.#tokenListeners.delete(listener);
+	}
+
+	#gotToken() {
+		this.connected = true;
+		for (const listener of this.#tokenListeners) listener();
+	}
+
 	/** Reads whether this device connected Drive before. Browser only. */
 	init() {
 		this.connected = this.#source.connected;
@@ -47,7 +75,7 @@ class GDriveStore {
 
 	async connect(): Promise<void> {
 		await this.#source.token();
-		this.connected = true;
+		this.#gotToken();
 	}
 
 	disconnect() {
@@ -58,7 +86,7 @@ class GDriveStore {
 	/** Opens the Picker. Asks for a token first if needed. */
 	async pick(): Promise<PickedFile | undefined> {
 		const token = await this.#source.token();
-		this.connected = true;
+		this.#gotToken();
 		return pickAudio(this.config, token);
 	}
 
@@ -68,7 +96,7 @@ class GDriveStore {
 
 	async upload(file: Blob, name: string): Promise<UploadedFile> {
 		const result = await this.client.upload(file, name);
-		this.connected = true;
+		this.#gotToken();
 		return result;
 	}
 }

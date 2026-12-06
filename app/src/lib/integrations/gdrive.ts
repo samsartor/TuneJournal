@@ -53,22 +53,48 @@ export function quoteQuery(value: string): string {
 	return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 }
 
-export function findFolderRequest(name = APP_FOLDER): DriveRequest {
-	const q = `name = ${quoteQuery(name)} and mimeType = '${FOLDER_MIME}' and trashed = false`;
+/** Finds a folder by name: anywhere, or in `parent` when given. */
+export function findFolderRequest(name = APP_FOLDER, parent?: string): DriveRequest {
+	let q = `name = ${quoteQuery(name)} and mimeType = '${FOLDER_MIME}' and trashed = false`;
+	if (parent) q += ` and ${quoteQuery(parent)} in parents`;
 	return {
 		url: `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=${encodeURIComponent('files(id,name)')}&spaces=drive`,
 		init: {}
 	};
 }
 
-export function createFolderRequest(name = APP_FOLDER): DriveRequest {
+export function createFolderRequest(name = APP_FOLDER, parent?: string): DriveRequest {
+	const metadata: Record<string, unknown> = { name, mimeType: FOLDER_MIME };
+	if (parent) metadata.parents = [parent];
 	return {
 		url: `${DRIVE_API}/files?fields=id`,
 		init: {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ name, mimeType: FOLDER_MIME })
+			body: JSON.stringify(metadata)
 		}
+	};
+}
+
+/** One page of the files (not folders) in a folder, newest first. */
+export function listFilesRequest(folderId: string, pageToken?: string): DriveRequest {
+	const q = `${quoteQuery(folderId)} in parents and mimeType != '${FOLDER_MIME}' and trashed = false`;
+	const params = new URLSearchParams({
+		q,
+		orderBy: 'createdTime desc',
+		fields: 'nextPageToken,files(id,name,createdTime)',
+		pageSize: '1000',
+		spaces: 'drive'
+	});
+	if (pageToken) params.set('pageToken', pageToken);
+	return { url: `${DRIVE_API}/files?${params}`, init: {} };
+}
+
+/** Deletes a file for good, skipping the trash. drive.file allows it for files the app created. */
+export function deleteFileRequest(fileId: string): DriveRequest {
+	return {
+		url: `${DRIVE_API}/files/${encodeURIComponent(fileId)}`,
+		init: { method: 'DELETE' }
 	};
 }
 
@@ -105,6 +131,37 @@ export interface TokenSource {
 	token(options?: { renew?: boolean }): Promise<string>;
 }
 
+/** Thrown by `silentTokens` when a token would need Google's popup. */
+export class TokenNeededError extends Error {
+	constructor() {
+		super('Google Drive needs you to sign in again');
+		this.name = 'TokenNeededError';
+	}
+}
+
+/**
+ * A token source for work nobody clicked for, like a scheduled backup: it hands out the cached
+ * token, and fails with `TokenNeededError` rather than ask Google, since outside a click the
+ * browser may block the popup (or it appears out of nowhere).
+ */
+export function silentTokens(
+	source: TokenSource & { readonly hasValidToken: boolean }
+): TokenSource {
+	return {
+		token: async ({ renew = false } = {}) => {
+			if (renew || !source.hasValidToken) throw new TokenNeededError();
+			return source.token();
+		}
+	};
+}
+
+export interface ListedFile {
+	id: string;
+	name: string;
+	/** RFC 3339, e.g. `2026-12-06T10:00:00.000Z`. */
+	createdTime: string;
+}
+
 export interface UploadedFile {
 	id: string;
 	name: string;
@@ -113,7 +170,8 @@ export interface UploadedFile {
 }
 
 export class DriveClient {
-	#folder?: Promise<string>;
+	/** Folder ids by `parent/name`, so each is looked up once. */
+	#folders = new Map<string, Promise<string>>();
 
 	constructor(
 		private readonly tokens: TokenSource,
@@ -149,24 +207,54 @@ export class DriveClient {
 		return (await this.send(downloadRequest(fileId))).blob();
 	}
 
-	/** The app's `TuneJournal/` folder, created on first use. drive.file sees only folders we made. */
-	ensureFolder(name = APP_FOLDER): Promise<string> {
-		this.#folder ??= (async () => {
-			const list = (await (await this.send(findFolderRequest(name))).json()) as {
-				files?: { id: string }[];
-			};
-			if (list.files?.[0]) return list.files[0].id;
-			const created = (await (await this.send(createFolderRequest(name))).json()) as { id: string };
-			return created.id;
-		})();
-		// A failure shouldn't stick.
-		this.#folder.catch(() => (this.#folder = undefined));
-		return this.#folder;
+	/**
+	 * The app's `TuneJournal/` folder, or a folder `name` in `parent`, created on first use.
+	 * drive.file sees only folders we made.
+	 */
+	ensureFolder(name = APP_FOLDER, parent?: string): Promise<string> {
+		const key = `${parent ?? ''}/${name}`;
+		let folder = this.#folders.get(key);
+		if (!folder) {
+			folder = (async () => {
+				const list = (await (await this.send(findFolderRequest(name, parent))).json()) as {
+					files?: { id: string }[];
+				};
+				if (list.files?.[0]) return list.files[0].id;
+				const created = (await (await this.send(createFolderRequest(name, parent))).json()) as {
+					id: string;
+				};
+				return created.id;
+			})();
+			this.#folders.set(key, folder);
+			// A failure shouldn't stick.
+			folder.catch(() => this.#folders.delete(key));
+		}
+		return folder;
 	}
 
-	async upload(file: Blob, name: string): Promise<UploadedFile> {
-		const folder = await this.ensureFolder();
+	/** Uploads into `folder`, or the app's folder by default. */
+	async upload(file: Blob, name: string, folder?: string): Promise<UploadedFile> {
+		folder ??= await this.ensureFolder();
 		return (await this.send(uploadRequest(folder, file, name))).json() as Promise<UploadedFile>;
+	}
+
+	/** Every file in a folder, newest first. */
+	async listFiles(folderId: string): Promise<ListedFile[]> {
+		const files: ListedFile[] = [];
+		let pageToken: string | undefined;
+		do {
+			const page = (await (await this.send(listFilesRequest(folderId, pageToken))).json()) as {
+				files?: ListedFile[];
+				nextPageToken?: string;
+			};
+			files.push(...(page.files ?? []));
+			pageToken = page.nextPageToken;
+		} while (pageToken);
+		return files;
+	}
+
+	async delete(fileId: string): Promise<void> {
+		await this.send(deleteFileRequest(fileId));
 	}
 }
 

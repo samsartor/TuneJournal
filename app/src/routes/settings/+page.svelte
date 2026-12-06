@@ -10,6 +10,7 @@
 	import { isSynthCacheKey } from '#lib/domain/synth.ts';
 	import { audioFiles } from '#lib/store/audio.svelte.ts';
 	import { oembed } from '#lib/store/oembed.svelte.ts';
+	import DriveBackup from '#lib/ui/DriveBackup.svelte';
 	import DriveSettings from '#lib/ui/DriveSettings.svelte';
 	import LibraryError from '#lib/ui/LibraryError.svelte';
 	import SyncIndicator from '#lib/ui/SyncIndicator.svelte';
@@ -287,7 +288,7 @@
 			The <code>.automerge</code> file is a full backup you can import again. The JSON snapshot is for
 			reading or for other tools.
 		</p>
-		<div class="buttons">
+		<DriveBackup>
 			<button type="button" onclick={exportBinary} disabled={library.status !== 'ready'}
 				>Export .automerge</button
 			>
@@ -297,7 +298,7 @@
 				onclick={exportJson}
 				disabled={library.status !== 'ready'}>Export JSON</button
 			>
-		</div>
+		</DriveBackup>
 	</section>
 
 	<section>

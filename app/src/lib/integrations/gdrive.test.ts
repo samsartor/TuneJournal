@@ -4,11 +4,15 @@ import {
 	DriveClient,
 	DriveError,
 	FOLDER_MIME,
+	TokenNeededError,
 	createFolderRequest,
+	deleteFileRequest,
 	downloadRequest,
 	driveFileUrl,
 	findFolderRequest,
+	listFilesRequest,
 	quoteQuery,
+	silentTokens,
 	uploadRequest,
 	type TokenSource
 } from './gdrive';
@@ -53,6 +57,36 @@ describe('request building', () => {
 			name: APP_FOLDER,
 			mimeType: FOLDER_MIME
 		});
+	});
+
+	it('folders can be looked up and made inside another', () => {
+		const url = new URL(findFolderRequest('Backups', 'APP').url);
+		expect(url.searchParams.get('q')).toBe(
+			`name = 'Backups' and mimeType = '${FOLDER_MIME}' and trashed = false and 'APP' in parents`
+		);
+		expect(JSON.parse(createFolderRequest('Backups', 'APP').init.body as string)).toEqual({
+			name: 'Backups',
+			mimeType: FOLDER_MIME,
+			parents: ['APP']
+		});
+	});
+
+	it('lists a folder’s files newest first, page by page', () => {
+		const url = new URL(listFilesRequest('F').url);
+		expect(url.pathname).toBe('/drive/v3/files');
+		expect(url.searchParams.get('q')).toBe(
+			`'F' in parents and mimeType != '${FOLDER_MIME}' and trashed = false`
+		);
+		expect(url.searchParams.get('orderBy')).toBe('createdTime desc');
+		expect(url.searchParams.get('fields')).toBe('nextPageToken,files(id,name,createdTime)');
+		expect(url.searchParams.has('pageToken')).toBe(false);
+		expect(new URL(listFilesRequest('F', 'P2').url).searchParams.get('pageToken')).toBe('P2');
+	});
+
+	it('deletes by id', () => {
+		const { url, init } = deleteFileRequest('a/b');
+		expect(url).toBe('https://www.googleapis.com/drive/v3/files/a%2Fb');
+		expect(init.method).toBe('DELETE');
 	});
 
 	it('upload is multipart with metadata first', async () => {
@@ -133,5 +167,69 @@ describe('DriveClient', () => {
 		const client = new DriveClient(tokens(), fetcher);
 		await expect(client.ensureFolder()).rejects.toThrow(DriveError);
 		await expect(client.ensureFolder()).resolves.toBe('OLD');
+	});
+
+	it('finds or makes a folder inside another, and uploads into a given folder', async () => {
+		const fetcher = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(json({ files: [{ id: 'APP' }] }))
+			.mockResolvedValueOnce(json({ files: [] }))
+			.mockResolvedValueOnce(json({ id: 'BACKUPS' }))
+			.mockResolvedValueOnce(json({ id: 'FILE1', name: 'x.automerge' }));
+		const client = new DriveClient(tokens(), fetcher);
+		const app = await client.ensureFolder();
+		await expect(client.ensureFolder('Backups', app)).resolves.toBe('BACKUPS');
+		// Both are remembered.
+		await expect(client.ensureFolder()).resolves.toBe('APP');
+		await expect(client.ensureFolder('Backups', 'APP')).resolves.toBe('BACKUPS');
+		await client.upload(new Blob(['x']), 'x.automerge', 'BACKUPS');
+		expect(fetcher).toHaveBeenCalledTimes(4);
+		const metadata = JSON.parse(
+			await ((fetcher.mock.calls[3][1]?.body as FormData).get('metadata') as Blob).text()
+		);
+		expect(metadata.parents).toEqual(['BACKUPS']);
+	});
+
+	it('lists every page of a folder, and deletes', async () => {
+		const fetcher = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(json({ files: [{ id: 'A' }], nextPageToken: 'P2' }))
+			.mockResolvedValueOnce(json({ files: [{ id: 'B' }] }))
+			.mockResolvedValueOnce(new Response(null, { status: 204 }));
+		const client = new DriveClient(tokens(), fetcher);
+		expect((await client.listFiles('F')).map((f) => f.id)).toEqual(['A', 'B']);
+		expect(fetcher.mock.calls[1][0]).toBe(listFilesRequest('F', 'P2').url);
+		await client.delete('A');
+		expect(fetcher.mock.calls[2][0]).toBe(deleteFileRequest('A').url);
+		expect(fetcher.mock.calls[2][1]?.method).toBe('DELETE');
+	});
+});
+
+describe('silentTokens', () => {
+	const source = (valid: boolean) => {
+		const t = tokens();
+		return Object.assign(t, { hasValidToken: valid });
+	};
+
+	it('hands out a cached token', async () => {
+		await expect(silentTokens(source(true)).token()).resolves.toBe('t1');
+	});
+
+	it('never asks Google: no token, or a renewal, fails instead', async () => {
+		const none = source(false);
+		await expect(silentTokens(none).token()).rejects.toBeInstanceOf(TokenNeededError);
+		expect(none.calls).toEqual([]);
+		const expired = source(true);
+		await expect(silentTokens(expired).token({ renew: true })).rejects.toBeInstanceOf(
+			TokenNeededError
+		);
+		expect(expired.calls).toEqual([]);
+	});
+
+	it('stops a client at a 401 rather than renew', async () => {
+		const fetcher = vi.fn<typeof fetch>(async () => json({}, 401));
+		const client = new DriveClient(silentTokens(source(true)), fetcher);
+		await expect(client.listFiles('F')).rejects.toBeInstanceOf(TokenNeededError);
+		expect(fetcher).toHaveBeenCalledTimes(1);
 	});
 });
