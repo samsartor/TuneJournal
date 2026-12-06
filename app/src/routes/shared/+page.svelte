@@ -13,6 +13,7 @@
 	import type { Piece, PieceId } from '#lib/domain/types.ts';
 	import { titleFromFileName } from '#lib/integrations/share-target.ts';
 	import { library } from '#lib/store/library.svelte.ts';
+	import LibraryError from '#lib/ui/LibraryError.svelte';
 	import PiecePicker from '#lib/ui/PiecePicker.svelte';
 	import ProviderIcon from '#lib/ui/ProviderIcon.svelte';
 	import { attachShared, sharedLink } from '#lib/ui/recordings.ts';
@@ -94,7 +95,9 @@
 		<p class="error" role="alert">Something went wrong receiving the share: {params.error}</p>
 	{/if}
 
-	{#if !loaded || library.status !== 'ready'}
+	{#if library.status === 'error'}
+		<LibraryError />
+	{:else if !loaded || library.status !== 'ready'}
 		<p class="muted">Loading…</p>
 	{:else if items.length === 0}
 		<p class="muted">

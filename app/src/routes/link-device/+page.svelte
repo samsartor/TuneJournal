@@ -9,6 +9,7 @@
 	import { preview } from '#lib/build.ts';
 	import { joinLibrary, sandboxSource } from '#lib/store/preview.ts';
 	import { FindLibraryError } from '#lib/store/repo.ts';
+	import LibraryError from '#lib/ui/LibraryError.svelte';
 	import QrCode from '#lib/ui/QrCode.svelte';
 	import QrScanner, { canScanQr } from '#lib/ui/QrScanner.svelte';
 	import SyncIndicator from '#lib/ui/SyncIndicator.svelte';
@@ -165,7 +166,7 @@
 				devices.
 			</p>
 		{:else if library.status === 'error'}
-			<p>Couldn’t open this device’s library, so there’s nothing to show.</p>
+			<LibraryError />
 		{:else}
 			<p class="muted">Loading library…</p>
 		{/if}
@@ -185,7 +186,7 @@
 				{:else if alreadyCopied}
 					<p>
 						This preview already shows a copy of that library. To start over from it as it is now,
-						use Re-copy at the top of the page.
+						use Re-copy (↻) next to the sync status.
 					</p>
 					<div class="buttons">
 						<button type="button" class="btn-quiet" onclick={cancel}>OK</button>
@@ -283,7 +284,8 @@
 		<p class="preview-note" data-testid="preview-note">
 			This is a preview of a work-in-progress version. Joining a library here copies it into the
 			preview and keeps pulling in its new changes, but changes stay here: nothing is ever sent back
-			to the library you copied.
+			to the library you copied. Other previews you open in this browser copy it too, each into a
+			copy of its own.
 		</p>
 	{/if}
 

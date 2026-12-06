@@ -4,6 +4,7 @@
 	import { library } from '#lib/store/library.svelte.ts';
 	import { theSession } from '#lib/store/thesession.svelte.ts';
 	import FilterBar from './FilterBar.svelte';
+	import LibraryError from './LibraryError.svelte';
 	import PieceCard from './PieceCard.svelte';
 	import SyncIndicator from './SyncIndicator.svelte';
 	import { ui } from './state.svelte.ts';
@@ -116,7 +117,7 @@
 			</ul>
 		{/if}
 	{:else if library.status === 'error'}
-		<p>Couldn’t open the library: {String(library.error)}</p>
+		<LibraryError />
 	{:else}
 		<p class="muted">Loading library…</p>
 	{/if}

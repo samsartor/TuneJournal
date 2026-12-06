@@ -5,8 +5,15 @@ import { copyMissing, type CopyResult } from '#lib/domain/transfer.ts';
 import type { Library } from '#lib/domain/types.ts';
 import { sharesHistory } from './history';
 import { UnsavedJournal, journalKey } from './journal.ts';
-import { discardCopy, openActiveLibrary, pullFromSource, recopy } from './preview.ts';
+import {
+	discardCopy,
+	openActiveLibrary,
+	pullFromSource,
+	recopy,
+	startFreshLibrary
+} from './preview.ts';
 import { browserStorage, getRepo, setActiveLibraryUrl } from './repo';
+import type { FollowState } from './sandbox.ts';
 import { sync } from './sync.svelte.ts';
 
 type Status = 'idle' | 'loading' | 'ready' | 'error';
@@ -27,6 +34,11 @@ class LibraryStore {
 	status = $state<Status>('idle');
 	error = $state.raw<unknown>();
 	index: LibraryIndex | undefined = $derived(this.doc ? getIndex(this.doc) : undefined);
+	/**
+	 * In a preview, how its sandbox copy is keeping up with the library it was copied from
+	 * (`FollowState`); `undefined` when the library shown isn't a copy.
+	 */
+	following = $state<FollowState>();
 
 	#handle?: DocHandle<Library>;
 	#journal?: UnsavedJournal<Library>;
@@ -41,6 +53,31 @@ class LibraryStore {
 			this.status = 'ready';
 		} catch (e) {
 			console.error('Failed to open library', e);
+			this.error = e;
+			this.status = 'error';
+		}
+	}
+
+	/** Tries opening the library again after it failed to. */
+	retry() {
+		if (this.status !== 'error') return Promise.resolve();
+		this.status = 'idle';
+		return this.load();
+	}
+
+	/**
+	 * In a preview that couldn't copy the library linked in another preview, gives up on it and
+	 * starts an empty preview-only library instead.
+	 */
+	async startFresh() {
+		if (this.status !== 'error') return;
+		this.status = 'loading';
+		try {
+			this.#attach(await startFreshLibrary());
+			this.error = undefined;
+			this.status = 'ready';
+		} catch (e) {
+			console.error('Failed to start a library', e);
 			this.error = e;
 			this.status = 'error';
 		}
@@ -61,7 +98,10 @@ class LibraryStore {
 		handle.on('change', onChange);
 		const unwatch = sync.watch(handle as DocHandle<unknown>);
 		// A preview's sandbox copy keeps up with the library it was copied from (a no-op otherwise).
-		const unpull = pullFromSource(handle);
+		this.following = undefined;
+		const unpull = pullFromSource(handle, (state) => {
+			if (this.#handle === handle) this.following = state;
+		});
 		this.#detach = () => {
 			handle.off('change', onChange);
 			unwatch();
@@ -148,13 +188,20 @@ class LibraryStore {
 	}
 
 	/**
-	 * In a preview, throws away the sandbox copy shown and copies its source again, for a clean
-	 * start from the real library as it is now.
+	 * In a preview, throws away the library shown (a sandbox copy, or a fresh one) and copies
+	 * `source` (from `recopySource`) in its place, for a clean start from the real library as it is
+	 * now. If the library shown changes while copying, the new copy is dropped instead.
 	 */
-	async recopy() {
+	async recopy(source: string) {
 		const old = this.#handle;
 		if (!old) throw new Error('Library is not loaded');
-		await this.switchTo(await recopy(old.url), { discard: true });
+		const oldId = old.documentId;
+		const copy = await recopy(old.url, source);
+		if (this.#handle?.documentId !== oldId) {
+			discardCopy(copy);
+			throw new Error('The library shown changed while copying, so nothing was replaced');
+		}
+		await this.switchTo(copy, { discard: true });
 		discardCopy(old);
 	}
 }

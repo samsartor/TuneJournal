@@ -224,14 +224,13 @@ const FIND_FAILURE_MESSAGE: Record<FindFailure, string> = {
 
 export interface FindOptions {
 	signal?: AbortSignal;
+	/** The repo to look in: this device's (`getRepo()`) unless given. */
+	repo?: Repo;
 	/** Give up after this long. */
 	timeoutMs?: number;
 	/** Once the relay has said it doesn't have the doc, wait this much longer for it to appear. */
 	unavailableGraceMs?: number;
 }
-
-/** Whether the relay is connected, i.e. it has introduced itself as a peer. */
-export const relayConnected = () => getRepo().peers.length > 0;
 
 /**
  * Finds a library by URL, from local storage or the relay, for linking this device to it, and
@@ -246,14 +245,14 @@ export async function findLibrary(url: string, options?: FindOptions): Promise<D
 
 /**
  * Like `findLibrary`, but leaves the doc exactly as found: nothing is replayed or migrated, so
- * nothing is written to it. Preview builds copy from such a handle (store/preview.ts).
+ * nothing is written to it. Preview builds copy from such a handle, found in a repo of their own
+ * (store/preview.ts).
  */
 export async function locateLibrary(
 	url: string,
-	{ signal, timeoutMs = 20_000, unavailableGraceMs = 5_000 }: FindOptions = {}
+	{ signal, repo = getRepo(), timeoutMs = 20_000, unavailableGraceMs = 5_000 }: FindOptions = {}
 ): Promise<DocHandle<Library>> {
 	if (!isValidAutomergeUrl(url)) throw new FindLibraryError('not-a-library');
-	const repo = getRepo();
 	// Don't use `repo.find`: it gives up as soon as the relay says it doesn't have the doc, while
 	// the other device may be about to upload it. The handle turns ready whenever the doc arrives.
 	const { handle } = repo.findWithProgress<Library>(url);
@@ -275,7 +274,7 @@ export async function locateLibrary(
 			if (!navigator.onLine && (handle.state === 'unavailable' || now - started > 2_000)) {
 				return finish(new FindLibraryError('offline'));
 			}
-			const connected = relayConnected();
+			const connected = repo.peers.length > 0;
 			if (connected && unavailableSince && now - unavailableSince > unavailableGraceMs) {
 				return finish(new FindLibraryError('unavailable'));
 			}
