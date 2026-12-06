@@ -1,6 +1,6 @@
 <script lang="ts">
 	import '../app.css';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -8,6 +8,7 @@
 	import { library } from '#lib/store/library.svelte.ts';
 	import { pwaUpdate } from '#lib/pwa/update.svelte.ts';
 	import { audioFiles } from '#lib/store/audio.svelte.ts';
+	import { driveBackup } from '#lib/store/backup.svelte.ts';
 	import { gdrive } from '#lib/store/gdrive.svelte.ts';
 	import PlayerBar from '#lib/ui/PlayerBar.svelte';
 	import PreviewBanner from '#lib/ui/PreviewBanner.svelte';
@@ -33,7 +34,13 @@
 		pwaUpdate.start();
 		ui.startClock();
 		gdrive.init();
+		driveBackup.start();
 		void audioFiles.refresh();
+	});
+
+	// A Drive backup, if one's due, once the library is ready (and again after switching libraries).
+	$effect(() => {
+		if (library.status === 'ready') untrack(() => void driveBackup.check());
 	});
 </script>
 
